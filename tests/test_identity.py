@@ -274,6 +274,11 @@ class LoseResponses(httpx.BaseTransport):
     def handle_request(self, request: httpx.Request) -> httpx.Response:
         response = self.inner.handle_request(request)
         if request.url.path == self.path:
+            # The server finishes its side first. Recent Starlette test clients stream the body, so
+            # an unread response kept the request (and its database transaction) open; on
+            # PostgreSQL the next test's DROP TABLE then waited for it forever.
+            response.read()
+            response.close()
             raise httpx.ReadError("connection reset", request=request)
         return response
 

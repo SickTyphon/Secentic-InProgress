@@ -27,6 +27,9 @@ described in [docs/development.md](docs/development.md#changelog).
 - M6: policy rules can name `delegators`, the humans whose delegation allows a request (the
   proposal's "based on agent, delegation, tool, ..."); e.g. authority delegated by an intern can
   require approval. Existing policies are unaffected.
+- Tests: the PostgreSQL run hung forever with recent Starlette versions. A test that simulates a
+  lost response left its request's database transaction open, and the next test's table drop
+  waited for it. The test now lets the server finish first; CI jobs also stop after 15 minutes.
 - Deployment: `Dockerfile`, `docker-compose.yml` (Secentic + PostgreSQL) and `.dockerignore`.
 - Security evaluation: `python -m evaluation.run_evaluation` runs a labelled set of benign and attack
   scenarios (indirect prompt injection, tool misuse, rug pull, replay, ...) through the real API and

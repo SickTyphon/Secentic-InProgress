@@ -8,6 +8,8 @@ on:
 jobs:
   test:
     runs-on: ubuntu-latest
+    # The suite takes about a minute; a hung test fails the job instead of running for hours.
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
