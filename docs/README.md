@@ -15,7 +15,7 @@ person's approval, or is denied, against that authority and a deterministic poli
 | Look up an endpoint | [API reference](api-reference.md) |
 | Understand how the code fits together | [Architecture](architecture.md) |
 | Understand a specific module | [Module pages](modules/README.md) |
-| Assess its security | [Security model](security.md) |
+| Assess its security | [Security model](security.md) and the [security evaluation](evaluation.md) |
 | Change or extend the code | [Development guide](development.md) |
 | Look up a term | [Glossary](glossary.md) |
 | See what changed recently | [Changelog](../CHANGELOG.md) |
@@ -27,6 +27,7 @@ person's approval, or is denied, against that authority and a deterministic poli
 - [architecture.md](architecture.md): technology, code map, request lifecycles, data model, lifecycles, conventions, integration points
 - [api-reference.md](api-reference.md): every endpoint, its authentication, inputs, behaviour and errors
 - [sdk.md](sdk.md): the Python SDK for agents
+- [evaluation.md](evaluation.md): the security evaluation, its benign and attack scenarios and the success metrics
 - [security.md](security.md): principles, trust boundaries, threats with the tests that prove each defence, residual risks
 - [development.md](development.md): workflow, conventions, adding a module, testing, keeping these docs up to date
 - [glossary.md](glossary.md): terms used across the project

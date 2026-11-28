@@ -57,6 +57,8 @@ app/
 secentic_sdk/         Python SDK used by agents (key handling, request signing, client)
 examples/
   demo_agent.py       runnable agent used in the user guide walkthrough
+evaluation/
+  run_evaluation.py   security evaluation: labelled benign and attack scenarios, success metrics
 tests/
   conftest.py         fixtures: isolated database, TestClient, admin header, make_agent
   test_agents.py      M1 behaviour
@@ -69,11 +71,15 @@ tests/
                       routing (405 and Allow, /agents without slash, HEAD /health)
   test_openapi.py     the OpenAPI schema matches the validators and declares auth and errors
   test_docs.py        keeps these docs in step with the code
+  test_evaluation.py  every security evaluation scenario gets its expected outcome
 docs/                 this documentation
 .github/
   workflows/tests.yml GitHub Actions: runs the tests on SQLite and PostgreSQL for every push and PR
   pull_request_template.md   checklist, including the documentation updates
 .env.example          template for .env (settings)
+Dockerfile            the server image (unprivileged user, health check)
+docker-compose.yml    Secentic with PostgreSQL 16, for demonstrations
+.dockerignore         keeps tests, docs, .env and keys out of the image
 pytest.ini            makes the project root importable in tests
 CHANGELOG.md          notable changes, newest first
 CLAUDE.md             instructions for Claude Code sessions, including keeping these docs current

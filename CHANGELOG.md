@@ -16,6 +16,17 @@ described in [docs/development.md](docs/development.md#changelog).
 - Development databases from the first M1 version keep working: their fingerprints are updated
   at startup. If one holds the same agent twice, the server explains and stops; delete it.
 
+### Added after reviewing the code against the FYP-I proposal
+
+- M6: policy rules can name `delegators`, the humans whose delegation allows a request (the
+  proposal's "based on agent, delegation, tool, ..."); e.g. authority delegated by an intern can
+  require approval. Existing policies are unaffected.
+- Deployment: `Dockerfile`, `docker-compose.yml` (Secentic + PostgreSQL) and `.dockerignore`.
+- Security evaluation: `python -m evaluation.run_evaluation` runs a labelled set of benign and attack
+  scenarios (indirect prompt injection, tool misuse, rug pull, replay, ...) through the real API and
+  reports the proposal's success metrics, including gateway latency
+  ([docs/evaluation.md](docs/evaluation.md)). `tests/test_evaluation.py` keeps every scenario passing.
+
 ### M1 — Agent Discovery & Asset Inventory
 
 Changed:

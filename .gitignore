@@ -228,3 +228,6 @@ __marimo__/
 
 # Schemathesis fuzzing state (machine-local)
 .schemathesis/
+
+# Local reference copies of the proposal and research documents
+reference/

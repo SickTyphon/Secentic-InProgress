@@ -41,6 +41,7 @@ decision explanations.*
 |---|---|---|
 | `agents` | the agent's name is listed, compared as the inventory compares names ([M1](m1-agent-inventory.md#deduplication)) | `["billing-bot"]` |
 | `environments` | the agent's environment is listed, compared as the inventory compares them | `["prod"]` |
+| `delegators` | the human whose delegation ([M3](m3-delegated-authority.md)) allows the request is listed, compared as names are | `["intern"]` |
 | `tools` | the tool is listed | `["crm", "mail"]` |
 | `tool_trust` | the tool's trust state is listed | `["unknown", "suspicious"]` |
 | `actions` | the action matches a pattern: exact, a prefix ending in `*`, or `*` for all | `["payments:*", "email.send"]` |
@@ -72,7 +73,10 @@ more permissive, and "what may this agent do?" is always answered by its delegat
 
 ## Evaluation
 
-For a request (agent, environment, tool, tool trust, action, resource):
+For a request (agent, environment, delegator, tool, tool trust, action, resource). The delegator
+is the one of the delegation that allows the request (the oldest covering one, see
+[M3](m3-delegated-authority.md)); a rule on `delegators` never matches a request whose delegator
+is unknown.
 
 1. Find every rule whose conditions all match.
 2. No match: the policy has nothing against it (`No rule in policy version 3 applies`).
@@ -113,7 +117,7 @@ saved = version_in_force(db)                  # or version_in_force(db, at) for 
 version, rules = (saved.version, saved.rules) if saved else (0, [])
 result = evaluate_policy(rules, version, PolicyContext(
     agent="billing-bot", environment="prod", tool="crm", tool_trust="trusted",
-    action="crm:update", resource="crm:accounts/42"))
+    action="crm:update", resource="crm:accounts/42", delegator="ali"))
 result.effect      # Decision.allow (nothing against it), Decision.require_approval or Decision.deny
 result.reasons     # one line per matching rule
 result.matched     # the matching rules

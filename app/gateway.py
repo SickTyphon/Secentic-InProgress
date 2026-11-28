@@ -11,7 +11,8 @@ reason behind it:
   5. the tool works on the requested resource                        (M4)
   6. a delegation in force covers the action on the resource         (M3)
   7. the tool is trusted; unknown or suspicious tools need approval   (M4)
-  8. no policy rule denies the request or requires approval          (M6)
+  8. no policy rule denies the request or requires approval, given the
+     agent, its environment, the delegator, tool, action and resource (M6)
 
 Checks 1-6 stop at the first failure with DENY. Otherwise the most restrictive of 7 and 8 decides.
 The gateway router records every decision and fails closed if anything here raises.
@@ -78,7 +79,8 @@ def decide(db: Session, agent: Agent, tool_name: str, action: str, resource: str
         decision = Decision.require_approval
         reasons.append(f"Tool '{tool_name}' is {tool.trust_state.value}: a person must approve its use")
 
-    context = PolicyContext(agent.name, agent.environment, tool_name, tool.trust_state.value, action, resource)
+    context = PolicyContext(agent.name, agent.environment, tool_name, tool.trust_state.value, action, resource,
+                            authority.delegation.delegator)
     policy = evaluate_policy(rules, version, context)
     reasons += policy.reasons
     decision = max(decision, policy.effect, key=_RESTRICTIVENESS.__getitem__)

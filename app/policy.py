@@ -1,8 +1,8 @@
 """M6 — Contextual policy engine.
 
 Policies are guardrails on top of delegations: a delegation (M3) says what an agent may do, and
-policy rules can only restrict it. Each rule matches a request by agent, environment, tool, tool
-trust, action and resource, and has the effect `deny` or `require_approval`. There is no `allow`
+policy rules can only restrict it. Each rule matches a request by agent, environment, delegator
+(the human whose delegation allows the request), tool, tool trust, action and resource, and has the effect `deny` or `require_approval`. There is no `allow`
 effect, so no policy can widen what an agent was delegated.
 
 Evaluation is deterministic: every matching rule is reported, and the most restrictive effect
@@ -77,6 +77,7 @@ class PolicyContext:
     tool_trust: str
     action: str
     resource: str
+    delegator: str | None = None  # the human whose delegation (M3) allows the request, if known
 
 
 @dataclass
@@ -96,8 +97,9 @@ def _comparable(context: PolicyContext) -> PolicyContext:
     rule only restricts, so matching more spellings makes it stricter ('crm:accounts/Secret'
     cannot slip past a rule on 'crm:accounts/secret*'); grants keep case, because resource IDs are
     often case-sensitive."""
+    delegator = comparable_name(context.delegator) if context.delegator is not None else None
     return PolicyContext(comparable_name(context.agent), comparable_name(context.environment), context.tool,
-                         context.tool_trust, context.action, context.resource.lower())
+                         context.tool_trust, context.action, context.resource.lower(), delegator)
 
 
 def _matches(when: dict, request: PolicyContext) -> bool:
@@ -105,8 +107,12 @@ def _matches(when: dict, request: PolicyContext) -> bool:
     `request` is the _comparable form; checks stop at the first condition that fails."""
     agents, environments = when.get("agents"), when.get("environments")
     tools, states, actions, resources = when.get("tools"), when.get("tool_trust"), when.get("actions"), when.get("resources")
+    delegators = when.get("delegators")
     return ((not agents or any(comparable_name(name) == request.agent for name in agents))
             and (not environments or any(comparable_name(env) == request.environment for env in environments))
+            # A rule on delegators applies only when the delegator is known to be one of them.
+            and (not delegators or (request.delegator is not None
+                                    and any(comparable_name(name) == request.delegator for name in delegators)))
             and (not tools or request.tool in tools)
             and (not states or request.tool_trust in states)
             and (not actions or any(pattern_matches(p, request.action) for p in actions))

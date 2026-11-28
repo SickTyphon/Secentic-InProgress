@@ -197,6 +197,20 @@ def test_policy_rules_apply_immediately_and_are_named(client, admin, setup):
     assert sdk.authorize("crm", "read", "crm:accounts/1")["decision"] == "allow"
 
 
+def test_policy_rules_can_restrict_what_one_person_delegated(client, admin, setup):
+    # M6 decides on the delegation too: authority from a given delegator can be put under review.
+    sdk, agent, _ = setup
+    set_policy(client, admin, {"id": "interns-need-review", "description": "Authority from interns needs a person",
+                               "effect": "require_approval", "when": {"delegators": ["intern"]}})
+    assert sdk.authorize("crm", "read", "crm:invoices/1")["decision"] == "deny"  # not delegated at all
+    assert sdk.authorize("crm", "read", "crm:accounts/1")["decision"] == "allow"  # delegated by ali
+    client.post(f"/agents/{agent['id']}/delegations", headers=admin, json={
+        "delegator": "Intern", "task": "Look at invoices", "actions": ["read"], "resources": ["crm:invoices/*"],
+        "expires_at": in_days(1)}).raise_for_status()
+    decision = sdk.authorize("crm", "read", "crm:invoices/1")
+    assert decision["decision"] == "require_approval" and decision["matched_rules"] == ["interns-need-review"]
+
+
 def test_policy_cannot_allow_what_was_not_delegated(client, admin, setup):
     # There is no allow effect: a policy can only make decisions stricter.
     sdk, _, _ = setup

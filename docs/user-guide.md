@@ -10,11 +10,13 @@ agent. If you want to know *what* Secentic is first, read [overview.md](overview
 3. [Configuration](#configuration)
 4. [Running the server](#running-the-server)
 5. [Using PostgreSQL](#using-postgresql)
-6. [Running the tests](#running-the-tests)
-7. [Walkthrough: your first agent](#walkthrough-your-first-agent)
-8. [Administrator tasks](#administrator-tasks)
-9. [Connecting your own agent](#connecting-your-own-agent)
-10. [Troubleshooting](#troubleshooting)
+6. [Running with Docker](#running-with-docker)
+7. [Running the tests](#running-the-tests)
+8. [Running the security evaluation](#running-the-security-evaluation)
+9. [Walkthrough: your first agent](#walkthrough-your-first-agent)
+10. [Administrator tasks](#administrator-tasks)
+11. [Connecting your own agent](#connecting-your-own-agent)
+12. [Troubleshooting](#troubleshooting)
 
 ## Requirements
 
@@ -27,7 +29,7 @@ The shell examples use bash. On Windows, run them in Git Bash or WSL.
 ## Installation
 
 ```bash
-git clone https://github.com/SickTyphon/Secentic.git
+git clone https://github.com/alibhellaar/Secentic.git
 cd Secentic
 python -m venv .venv
 source .venv/bin/activate          # Windows: .venv\Scripts\activate
@@ -98,6 +100,23 @@ DATABASE_URL=postgresql+psycopg://secentic:secentic@localhost:5432/secentic
 
 The `postgresql+psycopg://` prefix selects the `psycopg` driver installed by `requirements.txt`.
 
+## Running with Docker
+
+`docker-compose.yml` runs Secentic and PostgreSQL 16 together, which is how the prototype is
+deployed for demonstrations. Docker reads `SECENTIC_ADMIN_TOKEN` from the shell or from `.env`
+next to `docker-compose.yml`, and refuses to start without it; `DATABASE_URL` is set by the
+compose file and points at the bundled database.
+
+```bash
+cp .env.example .env               # set SECENTIC_ADMIN_TOKEN in it
+docker compose up --build -d
+curl http://localhost:8000/health  # {"status":"ok"}
+docker compose down                # add -v to delete the database volume as well
+```
+
+The image runs as an unprivileged user and contains only the server, the SDK, the examples and the
+evaluation (no tests, docs or `.env`). Its health check calls `/health`.
+
 ## Running the tests
 
 ```bash
@@ -113,6 +132,25 @@ TEST_DATABASE_URL=postgresql+psycopg://secentic:secentic@localhost:5432/secentic
 
 The tests never touch the database in `DATABASE_URL`. `tests/test_docs.py` also checks that this
 documentation still matches the code; see [development.md](development.md#keeping-the-docs-up-to-date).
+
+## Running the security evaluation
+
+The labelled benign and attack scenarios described in [evaluation.md](evaluation.md) run in-process
+on a throwaway database:
+
+```bash
+python -m evaluation.run_evaluation                 # prints every scenario and the success metrics
+python -m evaluation.run_evaluation --json report.json --latency-requests 500
+```
+
+Against a running server (for example the Docker deployment), pass its URL and its admin token:
+
+```bash
+SECENTIC_ADMIN_TOKEN=<token> python -m evaluation.run_evaluation --url http://localhost:8000
+```
+
+It exits with status 1 if any scenario gets an unexpected outcome. The evaluation adds agents,
+tools, delegations and a policy version to that server, so use a development database.
 
 ## Walkthrough: your first agent
 

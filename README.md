@@ -33,6 +33,9 @@ uvicorn app.main:app     # API docs at http://localhost:8000/docs
 pytest
 ```
 
+Or with Docker (Secentic and PostgreSQL): set `SECENTIC_ADMIN_TOKEN` in `.env`, then
+`docker compose up --build`.
+
 Then follow the ten-minute [walkthrough](docs/user-guide.md#walkthrough-your-first-agent): an agent
 registers, you approve it, it proves its identity and rotates its key, you give it a tool and
 narrowly scoped authority, and the gateway decides its actions.
@@ -45,6 +48,7 @@ Start at the [documentation index](docs/README.md).
 - [User guide](docs/user-guide.md): installation, configuration, usage, troubleshooting
 - [API reference](docs/api-reference.md) and [Python SDK](docs/sdk.md)
 - [Architecture](docs/architecture.md) and [security model](docs/security.md)
+- [Security evaluation](docs/evaluation.md): benign and attack scenarios with the proposal's success metrics
 - [Development guide](docs/development.md): contributing and keeping the docs up to date
 - [Changelog](CHANGELOG.md)
 

@@ -84,7 +84,7 @@ def test_agents_cannot_change_policy(make_agent):
 
 def context(**overrides):
     values = {"agent": "billing-bot", "environment": "prod", "tool": "crm", "tool_trust": "trusted",
-              "action": "read", "resource": "crm:accounts/42"} | overrides
+              "action": "read", "resource": "crm:accounts/42", "delegator": "ali"} | overrides
     return PolicyContext(**values)
 
 
@@ -101,6 +101,7 @@ def test_no_matching_rule_allows_with_an_explanation():
 @pytest.mark.parametrize("when, matches", [
     ({"agents": ["BILLING-BOT"]}, True), ({"agents": ["other"]}, False), ({"agents": ["ｂｉｌｌｉｎｇ-bot"]}, True),
     ({"environments": ["PROD"]}, True), ({"environments": ["dev"]}, False),
+    ({"delegators": ["ALI"]}, True), ({"delegators": ["sara"]}, False),
     ({"tools": ["crm"]}, True), ({"tools": ["mail"]}, False),
     ({"tool_trust": ["trusted", "unknown"]}, True), ({"tool_trust": ["unknown"]}, False),
     ({"actions": ["*"]}, True), ({"actions": ["re*"]}, True), ({"actions": ["write"]}, False),
@@ -112,6 +113,12 @@ def test_no_matching_rule_allows_with_an_explanation():
 def test_each_condition(when, matches):
     result = evaluate_policy([rule("r", "deny", **when)], 1, context())
     assert (result.effect == Decision.deny) == matches
+
+
+def test_a_rule_on_delegators_never_matches_an_unknown_delegator():
+    # Fail closed in the other direction too: a rule naming delegators restricts only requests whose
+    # delegator is known to be one of them, and a request with no delegator is never mistaken for one.
+    assert evaluate_policy([rule("r", "deny", delegators=["ali"])], 1, context(delegator=None)).effect == Decision.allow
 
 
 def test_deny_wins_over_require_approval_and_every_match_is_explained():

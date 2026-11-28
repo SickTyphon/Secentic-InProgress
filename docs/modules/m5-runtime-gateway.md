@@ -90,7 +90,7 @@ flowchart TD
 | 5 | The tool works on the resource (its `resources`) | DENY `Tool 'x' does not work on 'r'` |
 | 6 | A delegation in force covers the action on the resource | DENY with M3's reason |
 | 7 | The tool is trusted | REQUIRE APPROVAL `Tool 'x' is unknown: a person must approve its use` |
-| 8 | Policy rules | DENY or REQUIRE APPROVAL, naming each matching rule |
+| 8 | Policy rules, given the agent, environment, delegator of the delegation from check 6, tool, action and resource | DENY or REQUIRE APPROVAL, naming each matching rule |
 
 Assignment is checked before anything else about the tool, and an unregistered tool gets the same
 answer as an unassigned one. An agent therefore learns nothing about tools it was not given: not

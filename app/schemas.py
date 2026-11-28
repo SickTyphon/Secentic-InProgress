@@ -453,6 +453,8 @@ class RuleConditions(BaseModel):
     # Any text, so rules can also name environments stored by older versions; matching an
     # environment never needs more, since a rule only restricts.
     environments: list[NonBlankStr] | None = Field(default=None, min_length=1, max_length=50)
+    # The human whose delegation (M3) allows the request, compared as agent names are.
+    delegators: list[NonBlankStr] | None = Field(default=None, min_length=1, max_length=50)
     tools: list[ToolName] | None = Field(default=None, min_length=1, max_length=50)
     tool_trust: list[TrustState] | None = Field(default=None, min_length=1, max_length=4)
     actions: list[PolicyActionPattern] | None = Field(default=None, min_length=1, max_length=50)

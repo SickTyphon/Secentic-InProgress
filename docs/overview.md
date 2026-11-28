@@ -108,7 +108,7 @@ What each planned module is meant to do (from the FYP-I proposal):
 
 In scope: an MVP control plane, a working prototype of each module, a documented and explainable
 policy model, an SDK for agents, and an evaluation against agent attack scenarios such as indirect
-prompt injection and tool misuse.
+prompt injection and tool misuse ([evaluation.md](evaluation.md)).
 
 Out of scope for the FYP (possible future work): multi-cloud and Kubernetes-native discovery, SIEM
 integrations (Splunk, Sentinel), full SSO/OIDC administration, advanced behavioural analytics and
