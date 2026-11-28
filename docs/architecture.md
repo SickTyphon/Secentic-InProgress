@@ -54,6 +54,8 @@ app/
                       the agent's own tools (agent)
     gateway.py        M5 endpoints: authorize (agent), simulate and the decision log (admin)
     policy.py         M6 endpoints: the policy in force, versions, restore (admin)
+    ui.py             serves the web console (/ui) with its security headers; not part of the API
+  ui/                 the web console: index.html, app.js (plain JavaScript, no build step), app.css
 secentic_sdk/         Python SDK used by agents (key handling, request signing, client)
 examples/
   demo_agent.py       runnable agent used in the user guide walkthrough
@@ -72,6 +74,7 @@ tests/
   test_openapi.py     the OpenAPI schema matches the validators and declares auth and errors
   test_docs.py        keeps these docs in step with the code
   test_evaluation.py  every security evaluation scenario gets its expected outcome
+  test_ui.py          the web console: security headers, no HTML built from data, no other origins
 docs/                 this documentation
 .github/
   workflows/tests.yml GitHub Actions: runs the tests on SQLite and PostgreSQL for every push and PR

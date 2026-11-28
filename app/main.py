@@ -9,7 +9,7 @@ from .identity import SIGNATURE_SECURITY_SCHEMES
 from .request_guards import (
     IgnoreTrailingSlash, LimitBodySize, database_error_handler, method_not_allowed_handler, validation_error_handler,
 )
-from .routers import agents, delegation, gateway, identity, policy, tools
+from .routers import agents, delegation, gateway, identity, policy, tools, ui
 from .utils import ensure_current_fingerprints
 
 
@@ -31,7 +31,7 @@ app.add_middleware(IgnoreTrailingSlash)
 app.add_exception_handler(RequestValidationError, validation_error_handler)
 app.add_exception_handler(SQLAlchemyError, database_error_handler)
 # The single list of routers: it registers them and gives the 405 handler their routes.
-_ROUTERS = (agents.router, identity.router, delegation.router, tools.router, policy.router, gateway.router)
+_ROUTERS = (agents.router, identity.router, delegation.router, tools.router, policy.router, gateway.router, ui.router)
 for _router in _ROUTERS:
     app.include_router(_router)
 

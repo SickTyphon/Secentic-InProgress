@@ -126,8 +126,10 @@ test that proves it), and what is not yet covered.
 | T81 | Keys left pointing at deleted agents on SQLite, which did not enforce foreign keys | Foreign keys are enforced on SQLite too | `test_a_key_cannot_be_bound_to_an_agent_rejected_meanwhile`, `test_sqlite_enforces_foreign_keys` |
 | T82 | Replays making each request repeat the purge of expired nonces | The purge commits on its own | `test_a_replay_neither_undoes_nor_repeats_the_purge` |
 | T83 | A delegation window nobody meant: a number string read as a Unix time, or a loose timestamp form | Strict RFC 3339 timestamps, published in the schema | `test_timestamps_must_be_rfc_3339`, `test_timestamp_pattern_matches_its_validator` |
+| T84 | Stored cross-site scripting in the web console: an agent registers itself as `<img src=x onerror=...>` and steals the admin token when an administrator opens the review queue | The console builds every element with `textContent`, never HTML strings | `test_ui_never_renders_html_from_data` |
+| T85 | Script injected into, or the console framed by, another origin | Strict Content-Security-Policy (this origin only, no inline script), `X-Frame-Options: DENY`, `nosniff` | `test_ui_is_served_with_a_strict_content_security_policy`, `test_ui_loads_nothing_from_other_origins` |
 
-T41–T76 and T78–T83 were found by code review, T77 by the probes of the test campaign. T28 and T29 were found by fuzzing the API with Schemathesis and by targeted probes; after the
+T41–T76 and T78–T83 were found by code review, T84 and T85 are defences designed into the web console, T77 by the probes of the test campaign. T28 and T29 were found by fuzzing the API with Schemathesis and by targeted probes; after the
 fixes, neither found any server error on SQLite or PostgreSQL.
 
 The race defences were also checked against a live server on SQLite and PostgreSQL: of 8
@@ -144,6 +146,7 @@ Known gaps, with the planned or possible mitigation:
 | **First come, first served registration.** Whoever registers a name first holds it until reviewed. An administrator who approves without checking the key with the operator could approve an impostor. | Reviewers confirm `active_key_id` out of band; squatted names are freed with `DELETE /agents/{id}`. Admin-issued one-time enrollment tokens would remove the gap. |
 | **One shared admin token.** No per-person accountability, no expiry. | SSO/OIDC is out of FYP scope; audit logging (M11) will record administrative actions. |
 | **No transport security in the app.** The admin token is a bearer secret. | Deploy behind HTTPS (a reverse proxy). |
+| **The web console keeps the admin token in the browser tab** (`sessionStorage`) while it is open. | It is cleared when the tab closes or on sign-out, and T84/T85 keep script out of the page; individual logins (SSO/OIDC) would replace it. |
 | **No rate limiting.** The open registration endpoint can be flooded with pending registrations. | Rate limit at the proxy; add application limits later. |
 | **Private key storage is the operator's job.** The SDK writes unencrypted PEM. | Restrict file permissions or use a secrets manager; hardware-backed keys are future work. |
 | **Keys never expire on their own.** | Operators rotate; a maximum key age could be added. |

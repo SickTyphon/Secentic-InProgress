@@ -18,6 +18,12 @@ described in [docs/development.md](docs/development.md#changelog).
 
 ### Added after reviewing the code against the FYP-I proposal
 
+- Web console at `/ui` for administrators: overview of what needs attention, the agent inventory
+  with per-agent keys, delegations, tools and access tests, the tool registry with trust reviews,
+  a policy editor that writes rules out as sentences, and the gateway's decision log and simulator.
+  It uses the existing admin endpoints only; no API changed. Agent-supplied text is never rendered
+  as HTML, and the console is served with a strict Content-Security-Policy (T84, T85).
+
 - M6: policy rules can name `delegators`, the humans whose delegation allows a request (the
   proposal's "based on agent, delegation, tool, ..."); e.g. authority delegated by an intern can
   require approval. Existing policies are unaffected.

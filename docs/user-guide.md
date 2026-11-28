@@ -9,14 +9,15 @@ agent. If you want to know *what* Secentic is first, read [overview.md](overview
 2. [Installation](#installation)
 3. [Configuration](#configuration)
 4. [Running the server](#running-the-server)
-5. [Using PostgreSQL](#using-postgresql)
-6. [Running with Docker](#running-with-docker)
-7. [Running the tests](#running-the-tests)
-8. [Running the security evaluation](#running-the-security-evaluation)
-9. [Walkthrough: your first agent](#walkthrough-your-first-agent)
-10. [Administrator tasks](#administrator-tasks)
-11. [Connecting your own agent](#connecting-your-own-agent)
-12. [Troubleshooting](#troubleshooting)
+5. [The web console](#the-web-console)
+6. [Using PostgreSQL](#using-postgresql)
+7. [Running with Docker](#running-with-docker)
+8. [Running the tests](#running-the-tests)
+9. [Running the security evaluation](#running-the-security-evaluation)
+10. [Walkthrough: your first agent](#walkthrough-your-first-agent)
+11. [Administrator tasks](#administrator-tasks)
+12. [Connecting your own agent](#connecting-your-own-agent)
+13. [Troubleshooting](#troubleshooting)
 
 ## Requirements
 
@@ -65,6 +66,7 @@ uvicorn app.main:app --reload      # add --host 0.0.0.0 to accept connections fr
 ```
 
 - Health check: `curl http://localhost:8000/health` returns `{"status":"ok"}`.
+- Web console for administrators: <http://localhost:8000/ui> ([below](#the-web-console)).
 - Interactive API documentation: <http://localhost:8000/docs>. Click **Authorize** and paste the
   admin token to try the administrator endpoints. Agent endpoints need signed requests, which the
   browser cannot produce; use the [SDK](sdk.md) for those.
@@ -75,6 +77,22 @@ root). To start again from an empty development database, stop the server and de
 
 > For anything beyond local development, run Secentic behind HTTPS. Signatures protect agent
 > requests from tampering, but the admin token travels in a header and must not be sent in clear text.
+
+## The web console
+
+Open <http://localhost:8000/ui> and sign in with the admin token. Every administrator task in
+this guide can be done there as well as with `curl`; the console calls the same endpoints.
+
+| Page | What you do there |
+|---|---|
+| **Overview** | Counts of agents, tools and decisions; what needs your attention (agents waiting for review, unreviewed tools) with one-click approval; how the gateway decides, step by step; the latest decisions |
+| **Agents** (M1–M3) | Search and filter the inventory, onboard an agent. Each agent's page has tabs: its record (approve, reject, change owner or status), **Keys** (bind, revoke), **Delegations** (delegate with a form, revoke), **Tools** (assign, remove), **Test access** (simulate a gateway decision or check its delegations, now or at another time) and its **Decisions** |
+| **Tools** (M4) | The registry with trust filters; register a tool or MCP server, edit its definition, and trust, mark suspicious, reset or block it with a reason |
+| **Policy** (M6) | The rules in force written out as sentences; add, edit and delete rules in a draft, then save it as a new version with a comment; view and restore earlier versions |
+| **Gateway** (M5) | Simulate any request; the decision log filtered by outcome and agent, with every reason one click away |
+
+The token is kept in that browser tab only (`sessionStorage`) and is forgotten when you close it
+or sign out. Agents do not use the console: their requests must be signed (see the [SDK](sdk.md)).
 
 ## Using PostgreSQL
 
@@ -271,7 +289,8 @@ Every decision is in the log: `curl -s -H "$ADMIN" http://localhost:8000/gateway
 
 All administrator requests carry the token. The examples assume the shell setup from the
 walkthrough (`$ADMIN`), with the server at `http://localhost:8000`. Full details of every
-endpoint are in [api-reference.md](api-reference.md).
+endpoint are in [api-reference.md](api-reference.md). Each task can also be done in the
+[web console](#the-web-console).
 
 ### See the inventory
 

@@ -29,7 +29,7 @@ Details of every module: [docs/overview.md](docs/overview.md#modules-and-status)
 python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 cp .env.example .env     # then set SECENTIC_ADMIN_TOKEN, see the user guide
-uvicorn app.main:app     # API docs at http://localhost:8000/docs
+uvicorn app.main:app     # console at http://localhost:8000/ui, API docs at /docs
 pytest
 ```
 
