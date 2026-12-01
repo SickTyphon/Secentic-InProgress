@@ -3,10 +3,11 @@
 | Term | Meaning |
 |---|---|
 | **Agent** | An AI program that acts on its own: reads data, calls tools and APIs, takes actions. |
-| **Administrator** | A human who manages Secentic with the admin token: approves agents, binds and revokes keys. |
+| **Administrator** | A human who manages Secentic with their own admin token: approves agents, binds and revokes keys. Their changes are recorded under the token's name. |
+| **Admin action log** | The record of every change made through the control plane, with the administrator who made it (`GET /admin/actions`). |
 | **Approval (of an agent)** | An administrator confirming an agent's owner and making it `active`. Different from M8's approval of individual actions. |
 | **Assignment** | Permission for an agent to use a tool (M4). |
-| **Audit trail** | A tamper-evident record of who did what and what was decided (M11, planned). |
+| **Audit trail** | A tamper-evident record of who did what and what was decided (M11, planned). The decision log and the admin action log record it today, as ordinary tables. |
 | **Canonical request** | The exact bytes an agent signs: method, path, query, key ID, timestamp, nonce and body hash. See [M2](modules/m2-agent-identity.md#canonical-request). |
 | **Control plane** | The part of Secentic that manages configuration and state: inventory, identity, policy, approvals. |
 | **Data plane** | The part that handles live traffic: the runtime gateway (M5) that checks each agent action. |
@@ -25,7 +26,11 @@
 | **Environment** | Where an agent runs, e.g. `development` or `prod`. Part of its identity in the inventory. |
 | **Effect** | What a policy rule does when it matches: `deny` or `require_approval` (M6). |
 | **Fail closed** | Refusing when something is missing or broken, rather than allowing by default. |
-| **Gateway** | The runtime security gateway (M5): agents ask it before each action. |
+| **Gateway** | The runtime security gateway (M5): agents ask it before each action, or have it carry the action out. |
+| **Enforcing proxy** | `POST /gateway/execute`: the gateway calls the tool itself, only after an ALLOW, signed with its own key; tools that verify that signature cannot be called around the gateway (M5). |
+| **Forwarded call** | The signed request the gateway sends a tool through the enforcing proxy; valid for one tool, once, for 60 seconds. |
+| **Session** | An ID an agent sends with its gateway requests to group one run's actions in the decision log; recorded, never used to decide. |
+| **Sensitivity** | How sensitive the data a resource holds is: `public`, `internal`, `confidential`, `restricted`, or `unclassified`. Assigned by the policy's classifications; rules can match on it (M6). |
 | **Fingerprint** | SHA-256 of an agent's name and environment, compared ignoring case and Unicode spelling differences; makes each agent one inventory record. |
 | **Indirect prompt injection** | Instructions hidden in content an agent reads (an email, a web page) that try to take over its behaviour. |
 | **Key ID** | SHA-256 (hex) of an agent's raw public key; names the key in requests. |

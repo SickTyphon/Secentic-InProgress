@@ -118,7 +118,12 @@ tr.clickable:hover td { background: var(--surface-2); }
 .badge.require_approval, .badge.pending_review, .badge.unknown, .badge.scheduled, .badge.suspicious, .badge.inactive { background: var(--approval-soft); color: var(--approval); }
 .badge.deny, .badge.disabled, .badge.blocked, .badge.revoked { background: var(--deny-soft); color: var(--deny); }
 .badge.expired, .badge.rotated { background: var(--neutral-soft); color: var(--muted); }
-.chip { display: inline-flex; align-items: center; gap: 4px; background: var(--surface-2); border: 1px solid var(--border); border-radius: 6px; padding: 0 7px; font-family: ui-monospace, Consolas, monospace; font-size: 12px; margin: 2px 4px 2px 0; }
+.badge.confidential { background: var(--approval-soft); color: var(--approval); }
+.badge.restricted { background: var(--deny-soft); color: var(--deny); }
+.context { margin-top: 3px; display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+a.session { font-size: 12px; }
+.chip { display: inline-flex; align-items: center; gap: 4px; background: var(--surface-2); border: 1px solid var(--border); border-radius: 6px; padding: 1px 8px; font-size: 12.5px; margin: 2px 4px 2px 0; }
+.chip-input .chip { font-family: ui-monospace, Consolas, monospace; font-size: 12px; }  /* what you type is exact */
 .chip button { border: none; background: none; color: var(--muted); cursor: pointer; padding: 0 0 0 2px; font-size: 13px; line-height: 1; }
 
 /* Buttons and inputs */
@@ -174,7 +179,8 @@ dl.facts dd { margin: 0; overflow-wrap: anywhere; }
 .reasons { margin: 6px 0 0; padding-left: 18px; color: var(--muted); font-size: 12.5px; }
 
 /* Decision pipeline explainer */
-.pipeline { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 8px; }
+.pipeline { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+@media (max-width: 900px) { .pipeline { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 .step { background: var(--surface-2); border-radius: 8px; padding: 10px; display: grid; gap: 2px; }
 .step b { font-size: 12.5px; }
 .step span { font-size: 11.5px; color: var(--muted); }
@@ -214,3 +220,8 @@ dialog::backdrop { background: rgba(10, 15, 25, .45); }
   .form .two { grid-template-columns: 1fr; }
   .rule { grid-template-columns: 1fr; }
 }
+details.technical { margin-top: 14px; }
+details.technical summary { cursor: pointer; color: var(--muted); font-size: 12.5px; }
+details.technical .facts { margin-top: 10px; }
+.choice { display: flex; flex-direction: column; gap: 6px; }
+.decision-ask { margin: 12px 16px 0; font-weight: 600; }

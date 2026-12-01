@@ -41,19 +41,22 @@ exposed.
 ## `SecenticClient`
 
 ```python
-SecenticClient(base_url: str, key: AgentKey, http: httpx.Client | None = None)
+SecenticClient(base_url: str, key: AgentKey, http: httpx.Client | None = None, session_id: str | None = None)
 ```
 
 `http` lets you pass your own `httpx.Client` (timeouts, proxies, or a FastAPI `TestClient` in
 tests). Otherwise one is created for `base_url`. `client.key` is the key used for signing and is
-replaced by a successful rotation.
+replaced by a successful rotation. `client.session_id`, when set, is sent with every gateway
+request so the decision log groups them ([context tracking](modules/m5-runtime-gateway.md#context-tracking)).
 
 | Method | Description |
 |---|---|
 | `register(name, environment="development", owner=None) -> dict` | Register the agent with its public key (signed, `source=sdk`). Returns the Agent record. Raises `httpx.HTTPStatusError` on failure, e.g. 409 if the name is taken by another key |
 | `whoami() -> dict` | The agent's own record. Raises on 401/403 (e.g. 403 while `pending_review`) |
-| `ensure_allowed(tool, action, resource) -> dict` | Ask the gateway ([M5](modules/m5-runtime-gateway.md)) and raise `ActionNotAllowed` unless the decision is `allow`. Call it right before acting |
-| `authorize(tool, action, resource) -> dict` | Ask the gateway and return the recorded decision, whatever it is. Raises `httpx.HTTPStatusError` if the gateway cannot decide (503): treat that as a denial |
+| `ensure_allowed(tool, action, resource, task=None, session_id=None) -> dict` | Ask the gateway ([M5](modules/m5-runtime-gateway.md)) and raise `ActionNotAllowed` unless the decision is `allow`. Call it right before acting |
+| `authorize(tool, action, resource, task=None, session_id=None) -> dict` | Ask the gateway and return the recorded decision, whatever it is. Raises `httpx.HTTPStatusError` if the gateway cannot decide (503): treat that as a denial |
+| `execute(tool, action, resource, arguments=None, task=None, session_id=None)` | Have the gateway decide and, only if allowed, call the tool itself ([enforcing proxy](modules/m5-runtime-gateway.md#enforcing-decisions-the-proxy)). Returns the tool's JSON answer. Raises `ActionNotAllowed` otherwise (the tool was not called), `ToolCallFailed` if the tool answered with an error status (`exc.status`, `exc.result`, `exc.decision`), and `httpx.HTTPStatusError` on 502 or 503 |
+| `new_session() -> str` | Start a new session: a random `session_id` sent with the following gateway requests |
 | `tools() -> list[dict]` | The tools this agent may use ([M4](modules/m4-agent-tool-registry.md)) |
 | `delegations() -> list[dict]` | The authority delegated to this agent that is in force now ([M3](modules/m3-delegated-authority.md)) |
 | `rotate_key(new_key=None) -> AgentKey` | Switch to a new key, see below |
@@ -78,6 +81,46 @@ else:
 
 Anything other than an explicit `allow`, including the gateway being unreachable or answering 503,
 must mean "do not act". `ensure_allowed` raises in all of those cases.
+
+`task` (what the agent is working on) and the session are recorded with the decision for the
+people reviewing it; they never change the decision.
+
+For a tool behind the enforcing proxy, let the gateway make the call instead; there is then no
+separate "act" step the agent could take without asking:
+
+```python
+try:
+    record = client.execute("demo-crm", "read", "crm:accounts/1", task="Summarise Acme")
+except ActionNotAllowed as refused:
+    ...   # the tool was not called
+except ToolCallFailed as failed:
+    ...   # allowed and called, but the tool answered failed.status (e.g. 404)
+```
+
+`examples/scenario.py` wires a whole agent's tools this way, scripted or driven by Claude
+([the end-to-end scenario](evaluation.md#the-end-to-end-scenario)).
+
+## Tools that only the gateway may call
+
+`GatewayVerifier` is for the tool's side of the [enforcing proxy](modules/m5-runtime-gateway.md#what-a-tool-checks):
+
+```python
+from secentic_sdk import GatewayVerifier, InvalidGatewayCall
+
+verifier = GatewayVerifier(gateway_public_key, tool="demo-crm")   # public_key from GET /gateway/key
+
+def handle(headers, body: bytes):
+    try:
+        call = verifier.verify(headers, body)   # decision_id, agent, action, resource, arguments, ...
+    except InvalidGatewayCall as refused:
+        return 401, {"detail": f"Refused: {refused}"}   # and do nothing
+    ...   # carry out call["action"] on call["resource"] with call["arguments"]
+```
+
+`verify` accepts a call only if it carries a valid signature by the gateway's key, names this tool,
+is within its validity window (60 s, plus `clock_skew`, default 30 s) and its `decision_id` was not
+accepted before; otherwise it raises `InvalidGatewayCall`. It is thread-safe and remembers decision
+IDs until their calls expire. `examples/demo_tool.py` is a complete tool built on it.
 
 ## Rotating keys safely
 

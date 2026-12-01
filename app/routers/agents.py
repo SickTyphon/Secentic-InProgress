@@ -1,3 +1,4 @@
+import uuid
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -5,6 +6,7 @@ from sqlalchemy import delete
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
+from ..audit import record_admin_action
 from ..crypto import load_public_key
 from ..database import get_db
 from ..identity import (
@@ -17,7 +19,7 @@ from ..schemas import (
     OwnerUpdate, SelfRegistrationSource, error_responses,
 )
 from ..utils import compute_fingerprint
-from .common import ADMIN, ADMIN_ERRORS, AgentId, commit_or_409, get_agent_or_404, update_one
+from .common import ADMIN, ADMIN_ERRORS, AdminActor, AgentId, commit_or_409, get_agent_or_404, update_one
 
 
 router = APIRouter(prefix="/agents", tags=["agents"])
@@ -93,7 +95,7 @@ def register_agent(
 
 @router.post("", response_model=AgentResponse, status_code=201, dependencies=ADMIN,
              responses=error_responses(*ADMIN_ERRORS, 409, 400, 413))
-def onboard_agent(payload: AgentOnboardRequest, db: Session = Depends(get_db)):
+def onboard_agent(payload: AgentOnboardRequest, actor: AdminActor, db: Session = Depends(get_db)):
     """Manual onboarding by an administrator. The agent is created already approved."""
     fingerprint = compute_fingerprint(payload.name, payload.environment)
     if db.query(Agent).filter(Agent.fingerprint == fingerprint).first():
@@ -101,6 +103,7 @@ def onboard_agent(payload: AgentOnboardRequest, db: Session = Depends(get_db)):
 
     now = utcnow()
     agent = Agent(
+        id=str(uuid.uuid4()),
         name=payload.name,
         owner=payload.owner,
         environment=payload.environment,
@@ -111,6 +114,8 @@ def onboard_agent(payload: AgentOnboardRequest, db: Session = Depends(get_db)):
         last_seen=now,
     )
     db.add(agent)
+    record_admin_action(db, actor, "agent.onboard", "agent", agent.id, name=payload.name, owner=payload.owner,
+                        environment=payload.environment)
     commit_or_409(db, "Agent is already in the inventory")
     db.refresh(agent)
     return agent
@@ -139,7 +144,7 @@ def get_agent(agent_id: AgentId, db: Session = Depends(get_db)):
 
 @router.delete("/{agent_id:uuid_id}", status_code=204, dependencies=ADMIN,
                responses=error_responses(*ADMIN_ERRORS, 404, 409))
-def reject_registration(agent_id: AgentId, db: Session = Depends(get_db)):
+def reject_registration(agent_id: AgentId, actor: AdminActor, db: Session = Depends(get_db)):
     """Reject a pending registration: the record is deleted, freeing the name (e.g. after someone
     registered under another team's agent name). Its key is retired for good, so it can never be
     enrolled again, under this name or any other."""
@@ -163,12 +168,15 @@ def reject_registration(agent_id: AgentId, db: Session = Depends(get_db)):
         raise changed
     db.add_all(RetiredKey(key_id=key_id, reason=f"Registration of '{agent.name}' ({agent.environment}) was rejected")
                for key_id in key_ids)
+    record_admin_action(db, actor, "agent.reject", "agent", agent.id, name=agent.name, environment=agent.environment,
+                        retired_keys=key_ids)
     commit_or_409(db, "The registration was rejected concurrently; nothing was changed")
 
 
 @router.post("/{agent_id:uuid_id}/approve", response_model=AgentResponse, dependencies=ADMIN,
              responses=error_responses(*ADMIN_ERRORS, 404, 409))
-def approve_agent(agent_id: AgentId, owner: Annotated[NonBlankStr, Query()], db: Session = Depends(get_db)):
+def approve_agent(agent_id: AgentId, owner: Annotated[NonBlankStr, Query()], actor: AdminActor,
+                  db: Session = Depends(get_db)):
     agent = get_agent_or_404(db, agent_id)
     if agent.status != AgentStatus.pending_review:
         raise HTTPException(status_code=409, detail=f"Only pending_review agents can be approved (agent is {agent.status.value})")
@@ -180,6 +188,7 @@ def approve_agent(agent_id: AgentId, owner: Annotated[NonBlankStr, Query()], db:
         if status is None:
             raise HTTPException(status_code=404, detail="Agent not found")
         raise HTTPException(status_code=409, detail=f"Only pending_review agents can be approved (agent is {status.value})")
+    record_admin_action(db, actor, "agent.approve", "agent", agent.id, owner=owner, claimed_owner=agent.owner)
     db.commit()
     db.refresh(agent)
     return agent
@@ -187,11 +196,12 @@ def approve_agent(agent_id: AgentId, owner: Annotated[NonBlankStr, Query()], db:
 
 @router.put("/{agent_id:uuid_id}/owner", response_model=AgentResponse, dependencies=ADMIN,
             responses=error_responses(*ADMIN_ERRORS, 404, 409, 400, 413))
-def change_owner(agent_id: AgentId, payload: OwnerUpdate, db: Session = Depends(get_db)):
+def change_owner(agent_id: AgentId, payload: OwnerUpdate, actor: AdminActor, db: Session = Depends(get_db)):
     """Correct or reassign the owner of an approved agent."""
     agent = get_agent_or_404(db, agent_id)
     if agent.status == AgentStatus.pending_review:
         raise HTTPException(status_code=409, detail="Pending agents get their owner through /approve")
+    record_admin_action(db, actor, "agent.owner", "agent", agent.id, previous=agent.owner, owner=payload.owner)
     agent.owner = payload.owner
     db.commit()
     db.refresh(agent)
@@ -200,12 +210,13 @@ def change_owner(agent_id: AgentId, payload: OwnerUpdate, db: Session = Depends(
 
 @router.post("/{agent_id:uuid_id}/status", response_model=AgentResponse, dependencies=ADMIN,
              responses=error_responses(*ADMIN_ERRORS, 404, 409, 400, 413))
-def set_agent_status(agent_id: AgentId, payload: AgentStatusUpdate, db: Session = Depends(get_db)):
+def set_agent_status(agent_id: AgentId, payload: AgentStatusUpdate, actor: AdminActor, db: Session = Depends(get_db)):
     """Move an approved agent between active, inactive and disabled."""
     agent = get_agent_or_404(db, agent_id)
     if agent.status == AgentStatus.pending_review:
         # Every non-pending agent has an owner an admin confirmed; this keeps it that way.
         raise HTTPException(status_code=409, detail="Pending agents must be approved via /approve first")
+    record_admin_action(db, actor, "agent.status", "agent", agent.id, previous=agent.status, status=payload.status)
     agent.status = AgentStatus(payload.status.value)
     db.commit()
     db.refresh(agent)

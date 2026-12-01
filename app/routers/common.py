@@ -14,6 +14,9 @@ from ..schemas import KEY_ID_REGEX, UUID_REGEX
 # Control-plane endpoints declare `dependencies=ADMIN`; agent endpoints depend on authenticate_agent.
 ADMIN = [Depends(require_admin)]
 ADMIN_ERRORS = (401, 503)
+# The administrator making the request, for endpoints that change something and record it
+# (audit.record_admin_action). FastAPI runs require_admin once per request, however often it is named.
+AdminActor = Annotated[str, Depends(require_admin)]
 
 
 class PathIdConvertor(Convertor):

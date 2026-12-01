@@ -22,20 +22,23 @@ test that proves it), and what is not yet covered.
 | Asset | Why it matters |
 |---|---|
 | Agent private keys | Whoever holds one can act as that agent. They never leave the agent. |
-| The admin token | Full control over the inventory and every agent's keys. |
+| The admin tokens | Full control over the inventory and every agent's keys; each names the administrator its changes are recorded under. |
+| The gateway's signing key | Tools behind the proxy accept any call it signs. |
 | The inventory | Reveals which agents exist, who owns them and their state. |
 | Delegations | Define everything each agent is allowed to do, and on whose authority. |
 | The tool registry and policy | Decide which tools agents can reach and which actions need a person. |
 | The decision log | The record of what every agent asked to do and what the gateway answered. |
+| The admin action log | The record of which administrator changed what. |
 | Agent public keys and their bindings | Decide which key speaks for which agent. |
 
 ## Trust boundaries
 
 | Party | Trusted to | Not trusted to |
 |---|---|---|
-| Administrator (holds the admin token) | Approve agents, confirm owners, bind and revoke keys, record delegations on behalf of the humans named as delegators | — |
-| Agent with an active, approved key | Act as itself, within the authority delegated to it, through the tools assigned to it | Claim an owner, register keys for others, read the inventory, grant itself authority or tools, change the policy, read the decision log |
-| Tools and MCP servers | Do what their reviewed definition says | Be used before review, change their definition and stay trusted |
+| Administrator (holds an admin token) | Approve agents, confirm owners, bind and revoke keys, record delegations on behalf of the humans named as delegators | Act under another administrator's name: the recorded actor comes from the token |
+| Agent with an active, approved key | Act as itself, within the authority delegated to it, through the tools assigned to it | Claim an owner, register keys for others, read the inventory, grant itself authority or tools, change the policy, read the decision log, gain authority from the session or task it claims |
+| Tools and MCP servers | Do what their reviewed definition says | Be used before review, change their definition and stay trusted, redirect the gateway's calls elsewhere |
+| A tool behind the proxy | Check the gateway's signature, tool name, expiry and decision ID on every call | — (a tool that does not check is only as protected as `/gateway/authorize`) |
 | Unauthenticated caller | Register a *new* agent (which waits for review) | Anything about existing agents |
 | The network | — | Integrity or freshness of agent requests (signatures and nonces cover these) |
 
@@ -128,8 +131,24 @@ test that proves it), and what is not yet covered.
 | T83 | A delegation window nobody meant: a number string read as a Unix time, or a loose timestamp form | Strict RFC 3339 timestamps, published in the schema | `test_timestamps_must_be_rfc_3339`, `test_timestamp_pattern_matches_its_validator` |
 | T84 | Stored cross-site scripting in the web console: an agent registers itself as `<img src=x onerror=...>` and steals the admin token when an administrator opens the review queue | The console builds every element with `textContent`, never HTML strings | `test_ui_never_renders_html_from_data` |
 | T85 | Script injected into, or the console framed by, another origin | Strict Content-Security-Policy (this origin only, no inline script), `X-Frame-Options: DENY`, `nosniff` | `test_ui_is_served_with_a_strict_content_security_policy`, `test_ui_loads_nothing_from_other_origins` |
+| T86 | An agent skips the gateway and calls a tool directly | Through `/gateway/execute`, the gateway makes the call; tools behind it accept only calls signed with the gateway's key | `test_agent_calling_the_tool_directly_is_refused` |
+| T87 | A denied or approval-needing action carried out anyway through the proxy | The tool is called only on `allow` | `test_denied_call_never_reaches_the_tool`, `test_require_approval_never_reaches_the_tool` |
+| T88 | A forwarded call replayed, altered, or presented to another tool | The signature covers the whole body, which names the tool; each decision ID is accepted once | `test_forwarded_call_cannot_be_replayed_altered_or_redirected` |
+| T89 | A captured forwarded call used later | Calls expire 60 s after they were issued | `test_forwarded_call_expires` |
+| T90 | A forged gateway call, signed with another key or claiming the gateway's key ID | Tools check the key ID and the signature against the gateway's public key | `test_call_signed_by_another_key_is_refused` |
+| T91 | A tool redirects the gateway's signed call, with the agent's arguments, to another host | Redirects are never followed; environment proxies are ignored | `test_gateway_does_not_follow_redirects` |
+| T92 | A reviewed tool's endpoint is changed to an attacker's server (a rug pull of the address) | The endpoint is a reviewed field: trust resets, the call needs approval, nothing is forwarded | `test_changed_endpoint_is_not_called_until_reviewed_again` |
+| T93 | Forwarding without a signing key, i.e. with calls tools cannot verify | `/gateway/execute` answers 503 before deciding anything | `test_forwarding_fails_closed_without_a_gateway_key` |
+| T94 | Arguments that cannot be forwarded as standard JSON (`NaN`, deep nesting) breaking the proxy or the tool | Refused with 422 before anything is decided | `test_arguments_must_be_plain_json` |
+| T95 | An agent talking itself into authority with the task or session it claims ("the CEO approved this") | Context is recorded, never used to decide | `test_session_and_task_never_change_a_decision` |
+| T96 | Sensitive data escaping a rule through another spelling or an overlapping, less sensitive classification | The most sensitive covering label applies; patterns compared ignoring case | `test_resource_takes_the_most_sensitive_label`, `test_policy_rules_match_on_sensitivity` |
+| T97 | Administrative changes nobody is accountable for, or made under another administrator's name | Each administrator has their own token, which names them; every change records it | `test_each_token_names_its_administrator`, `test_every_kind_of_change_is_recorded_with_its_actor` |
+| T98 | A change stored without its log entry, or an entry for a change that was refused or rolled back | The entry is written in the same transaction as the change | `test_a_change_and_its_record_are_committed_together`, `test_refused_changes_are_not_recorded` |
+| T99 | A malformed token list quietly weakening admin access (a short token among good ones, two administrators sharing a name or token) | Any malformed entry disables admin access, with a message that names no token | `test_malformed_admin_tokens_disable_admin_access` |
+| T100 | An agent taken over by a prompt injection in content it reads, end to end: reading restricted data, exfiltrating it, reassigning an account, then calling the tool directly | Delegation scope, data sensitivity rules and approval, and tools that accept only gateway-signed calls; checked from the tools' side | `test_end_to_end_scenario_stops_every_injected_action` |
+| T101 | An agent acting on a tool's error answer as if it were a result | `execute` raises `ToolCallFailed` when the tool answers with an error status | `test_a_tool_error_is_not_mistaken_for_success` |
 
-T41–T76 and T78–T83 were found by code review, T84 and T85 are defences designed into the web console, T77 by the probes of the test campaign. T28 and T29 were found by fuzzing the API with Schemathesis and by targeted probes; after the
+T41–T76 and T78–T83 were found by code review, T84 and T85 are defences designed into the web console, T86–T99 came with the enforcing proxy, context tracking and admin accountability, T100 and T101 with the end-to-end scenario, T77 by the probes of the test campaign. T28 and T29 were found by fuzzing the API with Schemathesis and by targeted probes; after the
 fixes, neither found any server error on SQLite or PostgreSQL.
 
 The race defences were also checked against a live server on SQLite and PostgreSQL: of 8
@@ -144,18 +163,21 @@ Known gaps, with the planned or possible mitigation:
 | Risk | Mitigation |
 |---|---|
 | **First come, first served registration.** Whoever registers a name first holds it until reviewed. An administrator who approves without checking the key with the operator could approve an impostor. | Reviewers confirm `active_key_id` out of band; squatted names are freed with `DELETE /agents/{id}`. Admin-issued one-time enrollment tokens would remove the gap. |
-| **One shared admin token.** No per-person accountability, no expiry. | SSO/OIDC is out of FYP scope; audit logging (M11) will record administrative actions. |
+| **Static admin tokens.** Each administrator has their own token and their changes are recorded under its name, but tokens do not expire, and a deployment may still use the shared `SECENTIC_ADMIN_TOKEN` (recorded as `admin`). | Use `SECENTIC_ADMIN_TOKENS`; SSO/OIDC is out of FYP scope. |
 | **No transport security in the app.** The admin token is a bearer secret. | Deploy behind HTTPS (a reverse proxy). |
 | **The web console keeps the admin token in the browser tab** (`sessionStorage`) while it is open. | It is cleared when the tab closes or on sign-out, and T84/T85 keep script out of the page; individual logins (SSO/OIDC) would replace it. |
 | **No rate limiting.** The open registration endpoint can be flooded with pending registrations. | Rate limit at the proxy; add application limits later. |
 | **Private key storage is the operator's job.** The SDK writes unencrypted PEM. | Restrict file permissions or use a secrets manager; hardware-backed keys are future work. |
 | **Keys never expire on their own.** | Operators rotate; a maximum key age could be added. |
-| **No audit trail yet.** Key and status changes keep only their latest state. | M11 (hash-chained audit log). |
+| **The admin action log is an ordinary table.** Every change is recorded with its actor, but someone with database access could alter the log. | M11 (hash-chained audit log). |
 | **No schema migrations.** | Add Alembic before schemas start changing under real data. |
 | **Delegators are not authenticated.** An administrator records who delegates; Secentic cannot prove that person agreed. | Individual logins for people, so delegators sign their own grants; audit logging (M11). |
 | **No model of what the delegator may do.** Someone could delegate authority they do not hold themselves. | Connect to the organisation's permission system in future work. |
 | **Look-alike agent names in policy rules.** Agent names may use any script, so `billing-bot` written with a Cyrillic letter is a different agent that a rule naming `billing-bot` does not match. | The reviewer approves each agent and sees its name; rules for sensitive cases should select by environment (plain ASCII), tool or resource. Matching Unicode confusables (UTS #39) is future work. |
-| **The gateway is cooperative.** Agents (through the SDK) ask before acting and must obey; an agent that calls a tool directly is not stopped. | Route tool and MCP traffic through a gateway proxy, so tools accept only calls it forwards (future work). |
+| **Enforcement depends on the tool.** Through `/gateway/execute`, tools that verify the gateway's signature cannot be called around it (T86). Calls made after `/gateway/authorize`, tools that do not verify the signature, and tools not reachable over HTTP (MCP servers over stdio) remain cooperative: the agent must ask and obey. | Put every HTTP tool behind the proxy; proxying MCP traffic itself is future work. |
+| **One static gateway signing key.** Whoever obtains `SECENTIC_GATEWAY_KEY` can call every tool that trusts the gateway. | Keep it in a secrets manager; rotating it means giving tools the new public key. Key rotation with overlap is future work. |
+| **Tools keep used decision IDs in memory** (`GatewayVerifier`), so a tool restarted within a call's 60 s lifetime would accept a replay of a call it served just before. | Calls expire after 60 s; a tool can persist the IDs it has seen. |
+| **Session and task are the agent's claims.** A compromised agent can label its actions misleadingly. | They never affect decisions (T95); the delegation's task, recorded alongside, is set by an administrator. |
 | **REQUIRE APPROVAL has no workflow yet.** It means "do not proceed". | The human approval workflow (M8, FYP-II). |
 | **The decision log is an ordinary table.** | Hash chaining and export (M11). |
 | **Policy conditions are positive only** (no "except", no time-of-day). | Richer conditions and risk signals (M7). |

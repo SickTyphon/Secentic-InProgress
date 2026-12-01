@@ -219,14 +219,28 @@ class AgentTool(Base):
     tool = relationship("Tool", back_populates="assignments")
 
 
+class Sensitivity(str, enum.Enum):
+    """How sensitive the data a resource holds is, from least to most. The policy's resource
+    classifications assign them; a resource no classification covers is `unclassified`."""
+    unclassified = "unclassified"
+    public = "public"
+    internal = "internal"
+    confidential = "confidential"
+    restricted = "restricted"
+
+
 class PolicyVersion(Base):
-    """One immutable version of the policy rule set (M6). The highest version is in force."""
+    """One immutable version of the policy (M6): its rules and its resource classifications. The
+    highest version is in force."""
 
     __tablename__ = "policy_versions"
 
     version = Column(Integer, primary_key=True, autoincrement=False)
     rules = Column(JSON, nullable=False)
+    # [{"resources": [patterns], "sensitivity": "confidential"}, ...]; see policy.sensitivity_of
+    classifications = Column(JSON, nullable=False, default=list)
     comment = Column(String, nullable=False)
+    created_by = Column(String, nullable=False)  # the administrator who saved it
     created_at = Column(DateTime(timezone=True), default=utcnow)
 
 
@@ -234,6 +248,13 @@ class Decision(str, enum.Enum):
     allow = "allow"
     require_approval = "require_approval"
     deny = "deny"
+
+
+class GatewayMode(str, enum.Enum):
+    """How the agent reached the gateway: asking before calling the tool itself (`authorize`), or
+    having the gateway call the tool for it (`execute`, the enforcing proxy)."""
+    authorize = "authorize"
+    execute = "execute"
 
 
 class GatewayDecision(Base):
@@ -253,6 +274,29 @@ class GatewayDecision(Base):
     delegation_id = Column(CHAR(36), nullable=True)
     policy_version = Column(Integer, nullable=False)
     decided_at = Column(DateTime(timezone=True), default=utcnow, index=True)
+    # Context (M3/M5): what the agent said it was doing, and how sensitive the resource is.
+    session_id = Column(String(128), nullable=True, index=True)
+    task = Column(String, nullable=True)
+    sensitivity = Column(Enum(Sensitivity), nullable=False, default=Sensitivity.unclassified)
+    mode = Column(Enum(GatewayMode), nullable=False, default=GatewayMode.authorize)
+    # For `execute`: the HTTP status the tool answered with; None if it was not called (not
+    # allowed) or could not be reached.
+    tool_status = Column(Integer, nullable=True)
+
+
+class AdminAction(Base):
+    """A change an administrator made through the control plane, recorded in the same commit as the
+    change itself: either both are stored or neither is."""
+
+    __tablename__ = "admin_actions"
+
+    id = Column(CHAR(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    actor = Column(String(64), nullable=False, index=True)  # the named admin token that was used
+    action = Column(String(64), nullable=False, index=True)  # e.g. "agent.approve", "policy.update"
+    target_type = Column(String(32), nullable=False)  # agent, key, delegation, tool, policy
+    target_id = Column(String(256), nullable=False, index=True)
+    details = Column(JSON, nullable=False)
+    at = Column(DateTime(timezone=True), default=utcnow, index=True)
 
 
 class SystemSetting(Base):

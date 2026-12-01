@@ -2,8 +2,14 @@
 
 Policies are guardrails on top of delegations: a delegation (M3) says what an agent may do, and
 policy rules can only restrict it. Each rule matches a request by agent, environment, delegator
-(the human whose delegation allows the request), tool, tool trust, action and resource, and has the effect `deny` or `require_approval`. There is no `allow`
+(the human whose delegation allows the request), tool, tool trust, action, resource and the
+resource's sensitivity, and has the effect `deny` or `require_approval`. There is no `allow`
 effect, so no policy can widen what an agent was delegated.
+
+A policy also classifies resources by sensitivity (`classifications`): each names resource patterns
+and a label. A resource takes the most sensitive label of every classification that covers it, and
+`unclassified` when none does, so overlapping classifications can only make a resource more
+sensitive.
 
 Evaluation is deterministic: every matching rule is reported, and the most restrictive effect
 wins (deny over require_approval). Rules are versioned: each change stores a new numbered
@@ -16,10 +22,13 @@ from datetime import datetime
 from sqlalchemy.orm import Session
 
 from .delegation import ACTION_CORE, IDENTIFIER_PATTERN, canonical_pattern, pattern_matches, validate_resource
-from .models import Decision, PolicyVersion, as_utc
+from .models import Decision, PolicyVersion, Sensitivity, as_utc
 from .utils import comparable_name
 
 MAX_RULES = 200
+MAX_CLASSIFICATIONS = 200
+# Least to most sensitive.
+SENSITIVITY_ORDER = list(Sensitivity)
 RULE_ID_REGEX = r"^[a-z0-9][a-z0-9-]{0,63}$"
 # Policies restrict, so their patterns may be broad: "*" alone, an exact name, or any prefix + "*".
 POLICY_ACTION_REGEX = rf"^(?:\*|{ACTION_CORE}\*?)$"
@@ -78,6 +87,7 @@ class PolicyContext:
     action: str
     resource: str
     delegator: str | None = None  # the human whose delegation (M3) allows the request, if known
+    sensitivity: str = Sensitivity.unclassified.value  # of the resource, from the policy's classifications
 
 
 @dataclass
@@ -99,7 +109,7 @@ def _comparable(context: PolicyContext) -> PolicyContext:
     often case-sensitive."""
     delegator = comparable_name(context.delegator) if context.delegator is not None else None
     return PolicyContext(comparable_name(context.agent), comparable_name(context.environment), context.tool,
-                         context.tool_trust, context.action, context.resource.lower(), delegator)
+                         context.tool_trust, context.action, context.resource.lower(), delegator, context.sensitivity)
 
 
 def _matches(when: dict, request: PolicyContext) -> bool:
@@ -107,7 +117,7 @@ def _matches(when: dict, request: PolicyContext) -> bool:
     `request` is the _comparable form; checks stop at the first condition that fails."""
     agents, environments = when.get("agents"), when.get("environments")
     tools, states, actions, resources = when.get("tools"), when.get("tool_trust"), when.get("actions"), when.get("resources")
-    delegators = when.get("delegators")
+    delegators, sensitivities = when.get("delegators"), when.get("sensitivity")
     return ((not agents or any(comparable_name(name) == request.agent for name in agents))
             and (not environments or any(comparable_name(env) == request.environment for env in environments))
             # A rule on delegators applies only when the delegator is known to be one of them.
@@ -116,7 +126,8 @@ def _matches(when: dict, request: PolicyContext) -> bool:
             and (not tools or request.tool in tools)
             and (not states or request.tool_trust in states)
             and (not actions or any(pattern_matches(p, request.action) for p in actions))
-            and (not resources or any(pattern_matches(p.lower(), request.resource) for p in resources)))
+            and (not resources or any(pattern_matches(p.lower(), request.resource) for p in resources))
+            and (not sensitivities or request.sensitivity in sensitivities))
 
 
 def rule_matches(conditions: dict, context: PolicyContext) -> bool:
@@ -132,6 +143,16 @@ def evaluate_policy(rules: list[dict], version: int, context: PolicyContext) -> 
     effect = Decision.deny if any(rule["effect"] == Decision.deny.value for rule in matched) else Decision.require_approval
     reasons = [f"Policy rule '{rule['id']}' ({rule['effect']}): {rule['description']}" for rule in matched]
     return PolicyResult(version, effect, reasons, matched)
+
+
+def sensitivity_of(classifications: list[dict], resource: str) -> Sensitivity:
+    """The most sensitive label of every classification covering `resource` (a normalised resource
+    ID); `unclassified` when none does. Patterns are compared ignoring case, as in rules: covering
+    more spellings can only make a resource more sensitive."""
+    resource = resource.lower()
+    labels = [Sensitivity(c["sensitivity"]) for c in classifications
+              if any(pattern_matches(p.lower(), resource) for p in c["resources"])]
+    return max(labels, key=SENSITIVITY_ORDER.index, default=Sensitivity.unclassified)
 
 
 def version_in_force(db: Session, at: datetime | None = None) -> PolicyVersion | None:

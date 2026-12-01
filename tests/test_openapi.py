@@ -134,6 +134,7 @@ def test_signed_operations_require_all_four_signature_headers_together():
         ("/identity/delegations", "get"): [every_header],
         ("/identity/tools", "get"): [every_header],
         ("/gateway/authorize", "post"): [every_header],
+        ("/gateway/execute", "post"): [every_header],
         ("/agents/register", "post"): [{}, every_header],  # unsigned, or signed by the key being enrolled
     }
     for path, method in signed:

@@ -130,4 +130,5 @@ definition should change, so the trust reset cannot be bypassed.
 
 - The registry records what a tool claims to do; Secentic does not inspect tool code or MCP
   manifests itself. Fetching and pinning MCP tool descriptions automatically is future work.
-- Trust history keeps only the latest review; the audit log (M11) will record every change.
+- A tool keeps only its latest review, but every registration, definition change, review and
+  assignment is recorded in the [admin action log](../api-reference.md#admin-action-log), with who made it and the definition hash reviewed.

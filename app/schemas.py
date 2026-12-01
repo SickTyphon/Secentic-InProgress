@@ -1,7 +1,7 @@
 import enum
 import re
 import unicodedata
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import (
     AfterValidator, AwareDatetime, BaseModel, BeforeValidator, ConfigDict, Field, StringConstraints, WithJsonSchema,
@@ -9,14 +9,19 @@ from pydantic import (
 )
 from datetime import datetime
 from .crypto import load_public_key
+from .forwarding import check_arguments
 from .request_guards import MAX_BODY_BYTES, MAX_POLICY_BODY_BYTES
 from .delegation import (
     ACTION_REGEX, MAX_BACKDATING, MAX_DELEGATION_LIFETIME, MAX_RESOURCE_LENGTH, MAX_ACTION_LENGTH,
     RESOURCE_PATTERN_REGEX, RESOURCE_REGEX, normalize_action, normalize_resource, normalize_resource_pattern,
 )
-from .models import AgentStatus, Decision, DelegationState, KeyStatus, RegistrationSource, ToolKind, TrustState, as_utc, utcnow
+from .models import (
+    AgentStatus, Decision, DelegationState, GatewayMode, KeyStatus, RegistrationSource, Sensitivity, ToolKind, TrustState,
+    as_utc, utcnow,
+)
 from .policy import (
-    MAX_ACTION_PATTERN_LENGTH, MAX_RESOURCE_PATTERN_LENGTH, MAX_RULES, POLICY_ACTION_REGEX, POLICY_RESOURCE_REGEX,
+    MAX_ACTION_PATTERN_LENGTH, MAX_CLASSIFICATIONS, MAX_RESOURCE_PATTERN_LENGTH, MAX_RULES, POLICY_ACTION_REGEX,
+    POLICY_RESOURCE_REGEX,
     RULE_ID_REGEX, normalize_policy_action, normalize_policy_resource, validate_rule_id,
 )
 from .tools import TOOL_NAME_REGEX, validate_tool_name
@@ -223,6 +228,7 @@ _ERROR_DESCRIPTIONS = {
     404: "Not found",
     409: "Conflicts with the current state",
     413: f"Request body larger than {MAX_BODY_BYTES // 1024} KiB ({MAX_POLICY_BODY_BYTES // 1024 // 1024} MiB for PUT /policy)",
+    502: "The gateway allowed the call, but the tool could not be reached or gave an unusable answer",
     503: "Unavailable: admin access is not configured, the database failed, or the gateway cannot decide "
          "(agents must treat it as a denial)",
 }
@@ -457,6 +463,8 @@ class RuleConditions(BaseModel):
     delegators: list[NonBlankStr] | None = Field(default=None, min_length=1, max_length=50)
     tools: list[ToolName] | None = Field(default=None, min_length=1, max_length=50)
     tool_trust: list[TrustState] | None = Field(default=None, min_length=1, max_length=4)
+    # The resource's sensitivity, from the policy's classifications ("unclassified" if none covers it).
+    sensitivity: list[Sensitivity] | None = Field(default=None, min_length=1, max_length=len(Sensitivity))
     actions: list[PolicyActionPattern] | None = Field(default=None, min_length=1, max_length=50)
     resources: list[PolicyResourcePattern] | None = Field(default=None, min_length=1, max_length=50)
 
@@ -470,11 +478,23 @@ class PolicyRule(BaseModel):
     when: RuleConditions = Field(default_factory=RuleConditions)
 
 
+class ResourceClassification(BaseModel):
+    """These resources hold data of this sensitivity. A resource covered by several classifications
+    takes the most sensitive label."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    resources: list[PolicyResourcePattern] = Field(min_length=1, max_length=50)
+    sensitivity: Literal["public", "internal", "confidential", "restricted"]
+    description: Description | None = None
+
+
 class PolicyUpdate(BaseModel):
     """Rule IDs must also be unique within the policy; JSON Schema cannot compare one field across
     list items, so this rule is checked by the server only (422)."""
 
     rules: list[PolicyRule] = Field(max_length=MAX_RULES)
+    classifications: list[ResourceClassification] = Field(default_factory=list, max_length=MAX_CLASSIFICATIONS)
     comment: Description  # why the policy changed
 
     @model_validator(mode="after")
@@ -494,7 +514,9 @@ class PolicyVersionResponse(BaseModel):
 
     version: int
     rules: list[PolicyRule]
+    classifications: list[ResourceClassification]
     comment: str
+    created_by: str | None  # the administrator who saved it; None for version 0
     created_at: UtcDatetime | None  # None for version 0, the empty policy before any is saved
 
 
@@ -502,17 +524,40 @@ class PolicyVersionSummary(BaseModel):
     version: int
     comment: str
     rule_count: int
+    classification_count: int
+    created_by: str
     created_at: UtcDatetime
 
 
 # --- M5 gateway ---------------------------------------------------------------------------------
 
+# A session groups the requests an agent makes for one piece of work (one conversation, one run),
+# so the decision log can show them in sequence. The agent chooses it; it is recorded, never trusted.
+SESSION_ID_REGEX = r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+SessionId = Annotated[str, StringConstraints(pattern=SESSION_ID_REGEX)]
+
+
 class ActionRequest(BaseModel):
-    """An action an agent wants to take: use this tool to perform this action on this resource."""
+    """An action an agent wants to take: use this tool to perform this action on this resource.
+    `session_id` and `task` say what the agent is doing; they are recorded with the decision (context
+    tracking) but never change it: only delegations, tools and policy do."""
 
     tool: ToolName
     action: ActionName
     resource: ResourceId
+    session_id: SessionId | None = None
+    task: Description | None = None
+
+
+class ExecuteRequest(ActionRequest):
+    """An action for the gateway to carry out: if it is allowed, the gateway calls the tool itself and
+    returns the tool's answer. `arguments` are passed to the tool unchanged. They must also be nested
+    at most 32 levels deep (MAX_ARGUMENT_DEPTH) and contain no NaN or Infinity; JSON Schema cannot express
+    either, so these rules are checked by the server only (422)."""
+
+    arguments: dict[str, Any] = Field(default_factory=dict)
+
+    _plain_json = field_validator("arguments")(check_arguments)
 
 
 class SimulationRequest(ActionRequest):
@@ -534,3 +579,37 @@ class DecisionResponse(BaseModel):
     delegation_id: str | None
     policy_version: int
     decided_at: UtcDatetime
+    session_id: str | None = None
+    task: str | None = None
+    sensitivity: Sensitivity = Sensitivity.unclassified
+    mode: GatewayMode | None = None  # None for simulations
+    tool_status: int | None = None  # execute only: the HTTP status the tool answered with
+
+
+class ExecutionResponse(BaseModel):
+    decision: DecisionResponse
+    result: Any = None  # the tool's JSON answer; null unless the tool was called
+
+
+class GatewayKeyResponse(BaseModel):
+    algorithm: Literal["ed25519"]
+    public_key: str  # base64 of the raw 32-byte key; tools verify forwarded calls with it
+    key_id: str  # SHA-256 (hex) of the raw key, sent with every forwarded call
+
+
+# --- Admin action log ---------------------------------------------------------------------------
+
+class AdminActionResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    actor: str
+    action: str
+    target_type: str
+    target_id: str
+    details: dict[str, Any]
+    at: UtcDatetime
+
+
+class AdminWhoami(BaseModel):
+    actor: str

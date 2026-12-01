@@ -230,7 +230,7 @@ def test_most_restrictive_of_trust_and_policy_wins(client, admin, setup):
 def test_gateway_fails_closed_when_the_policy_is_corrupt(client, admin, setup, session_factory):
     sdk, agent, _ = setup
     with session_factory() as db:  # simulate a broken engine: a stored rule without an effect
-        db.add(PolicyVersion(version=1, rules=[{"id": "broken", "when": {}}], comment="corrupt"))
+        db.add(PolicyVersion(version=1, rules=[{"id": "broken", "when": {}}], comment="corrupt", created_by="admin"))
         db.commit()
     response = sdk.request("POST", "/gateway/authorize", {"tool": "crm", "action": "read", "resource": "crm:accounts/1"})
     assert response.status_code == 503 and response.json()["detail"] == FAIL_CLOSED_REASON

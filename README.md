@@ -28,13 +28,16 @@ Details of every module: [docs/overview.md](docs/overview.md#modules-and-status)
 ```bash
 python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
-cp .env.example .env     # then set SECENTIC_ADMIN_TOKEN, see the user guide
+cp .env.example .env     # then set SECENTIC_ADMIN_TOKENS (one token per administrator), see the user guide
 uvicorn app.main:app     # console at http://localhost:8000/ui, API docs at /docs
 pytest
 ```
 
-Or with Docker (Secentic and PostgreSQL): set `SECENTIC_ADMIN_TOKEN` in `.env`, then
+Or with Docker (Secentic and PostgreSQL): set `SECENTIC_ADMIN_TOKENS` in `.env`, then
 `docker compose up --build`.
+
+To see an agent face a prompt injection with every tool call going through the gateway, run
+`python -m examples.scenario` ([the end-to-end scenario](docs/evaluation.md#the-end-to-end-scenario)).
 
 Then follow the ten-minute [walkthrough](docs/user-guide.md#walkthrough-your-first-agent): an agent
 registers, you approve it, it proves its identity and rotates its key, you give it a tool and

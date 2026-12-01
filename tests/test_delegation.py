@@ -286,7 +286,7 @@ def test_two_revocations_at_once_keep_the_first(client, admin, make_agent, deleg
         active = stale.get(delegation.Delegation, created["id"])  # noqa: F841 (kept: a session holds loaded objects only weakly)
         client.post(f"/agents/{agent['id']}/delegations/{created['id']}/revoke", json={"reason": "first"}, headers=admin)
         with pytest.raises(HTTPException) as refused:
-            revoke_delegation(agent["id"], created["id"], RevokeRequest(reason="second"), db=stale)
+            revoke_delegation(agent["id"], created["id"], actor="admin", payload=RevokeRequest(reason="second"), db=stale)
     assert refused.value.status_code == 409
     listed = client.get(f"/agents/{agent['id']}/delegations", headers=admin).json()
     assert listed[0]["revocation_reason"] == "first"

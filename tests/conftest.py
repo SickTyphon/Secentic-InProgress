@@ -28,6 +28,9 @@ def session_factory(tmp_path):
 
 @pytest.fixture
 def client(session_factory, monkeypatch):
+    # The app loads the developer's .env on import; tests must not depend on what it holds.
+    monkeypatch.delenv("SECENTIC_ADMIN_TOKENS", raising=False)
+    monkeypatch.delenv("SECENTIC_GATEWAY_KEY", raising=False)
     monkeypatch.setenv("SECENTIC_ADMIN_TOKEN", ADMIN_TOKEN)
 
     def override_get_db():

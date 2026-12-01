@@ -6,9 +6,10 @@ reference at `/docs` (Swagger UI) and the raw schema at `/openapi.json`.
 The OpenAPI schema describes the API exactly: every validation rule below is expressed as a
 pattern or limit, every error response is declared, and signed requests appear as four API-key
 security schemes (`AgentSignatureKeyId`, `AgentSignatureTimestamp`, `AgentSignatureNonce`,
-`AgentSignatureSignature`) that must all be present together. Two rules are checked by the server
+`AgentSignatureSignature`) that must all be present together. A few rules are checked by the server
 only, because JSON Schema cannot compare values with each other or with the clock: the delegation
-time window, and unique rule IDs within a policy. `tests/test_openapi.py` keeps the schema and the
+time window, unique rule IDs within a policy, and the depth of `arguments` sent to
+`POST /gateway/execute` (no NaN or Infinity either). `tests/test_openapi.py` keeps the schema and the
 validators in step.
 
 ## Conventions
@@ -20,7 +21,7 @@ validators in step.
 | Marker | Meaning |
 |---|---|
 | *public* | No authentication |
-| *admin* | Header `Authorization: Bearer <SECENTIC_ADMIN_TOKEN>` |
+| *admin* | Header `Authorization: Bearer <token>`: the administrator's own token from `SECENTIC_ADMIN_TOKENS`, or the shared `SECENTIC_ADMIN_TOKEN`. Every change is recorded with the token's name (see [admin action log](#admin-action-log)) |
 | *agent (signed)* | Ed25519 signature headers, see [request signing](modules/m2-agent-identity.md#request-signing-protocol) |
 
 Errors common to all *admin* endpoints:
@@ -28,7 +29,7 @@ Errors common to all *admin* endpoints:
 | Status | `detail` | When |
 |---|---|---|
 | 401 | `Invalid admin token` | Header missing or token wrong |
-| 503 | `Admin access is disabled: set SECENTIC_ADMIN_TOKEN to a random value of at least 16 characters` | Server has no usable token |
+| 503 | `Admin access is disabled: <what is wrong>` | No token is configured, or the tokens are malformed: an entry of `SECENTIC_ADMIN_TOKENS` that is not `name:token`, a token shorter than 16 characters, two administrators with the same name or the same token. The message says which, never naming a token |
 
 Any endpoint answers 503 `The database could not complete the request; try again later (agents must
 treat this as a denial)` when the database is unreachable or fails, authentication included.
@@ -59,7 +60,7 @@ letter or digit (`prod`, `eu-west-1`). Policy rules select agents by environment
 such as `prоd` with a Cyrillic `о` is refused (422).
 
 **Text fields**: `name`, `owner` and `delegator` are one line of at most 200
-characters; `task` and revocation `reason` at most 500. They are stored exactly as sent: they may
+characters; `task` (in delegations and gateway requests) and revocation `reason` at most 500. They are stored exactly as sent: they may
 not be blank, start or end with any kind of space (including a non-breaking one), or contain control
 characters or invisible ones (422). Refused are every Unicode control, format, surrogate and
 private-use character, line and paragraph separators, Unicode's default-ignorable characters
@@ -249,7 +250,12 @@ moment the check was made for.
   "matched_rules": ["crm-updates-need-approval"],
   "delegation_id": "8d611aea-9b9b-468a-965c-58c85a8780dd",
   "policy_version": 1,
-  "decided_at": "2026-10-06T06:47:18.652103Z"
+  "decided_at": "2026-10-06T06:47:18.652103Z",
+  "session_id": "s-3f9c0a7d51e2b84c6a1d0e97",
+  "task": "Fix the billing address of account 42",
+  "sensitivity": "confidential",
+  "mode": "authorize",
+  "tool_status": null
 }
 ```
 
@@ -261,6 +267,10 @@ moment the check was made for.
 | `matched_rules` | IDs of the policy rules that applied |
 | `delegation_id` | The delegation that covers the action, when one does |
 | `policy_version` | The policy version used (0: no policy saved) |
+| `session_id`, `task` | What the agent said it was doing, as it sent them (`null` if not sent). Recorded, never used to decide |
+| `sensitivity` | The resource's sensitivity under that policy version: `unclassified`, `public`, `internal`, `confidential` or `restricted` |
+| `mode` | `authorize` (the agent asked, then calls the tool itself) or `execute` (the gateway called the tool); `null` for simulations |
+| `tool_status` | For `execute`: the HTTP status the tool answered with; `null` if the tool was not called or did not answer |
 
 ### PolicyVersion
 
@@ -273,13 +283,45 @@ moment the check was made for.
     {"id": "no-external-email-in-prod", "description": "Agents in production do not send email",
      "effect": "deny", "when": {"environments": ["prod"], "actions": ["email.*"]}}
   ],
+  "classifications": [
+    {"resources": ["crm:accounts/*"], "sensitivity": "confidential", "description": "Customer account records"}
+  ],
   "comment": "CRM updates need a person; nothing leaves by email",
+  "created_by": "ali",
   "created_at": "2026-10-06T06:47:18.578124Z"
 }
 ```
 
-Rules are described in [M6](modules/m6-policy-engine.md#rules). A rule's `when` lists only the
-conditions it states.
+Rules and classifications are described in [M6](modules/m6-policy-engine.md#rules). A rule's `when`
+lists only the conditions it states. `created_by` is the administrator who saved the version
+(`null` for version 0).
+
+### AdminAction
+
+```json
+{
+  "id": "5d2e1c7a-7f0b-4b8e-9d36-0c1b8f5a2e44",
+  "actor": "ali",
+  "action": "agent.status",
+  "target_type": "agent",
+  "target_id": "49ae8a50-40f6-4d5a-92a3-000da2be1ff3",
+  "details": {"previous": "active", "status": "disabled"},
+  "at": "2026-10-06T07:02:41.118204Z"
+}
+```
+
+One change made through the control plane. `actor` is the name of the admin token used. The actions
+and their `target_type`:
+
+| `action` | `target_type` / `target_id` | `details` |
+|---|---|---|
+| `agent.onboard`, `agent.approve`, `agent.reject`, `agent.owner`, `agent.status` | `agent` / agent ID | name, owner, environment; `previous` and new value for changes; retired key IDs for a rejection |
+| `key.bind`, `key.revoke` | `key` / key ID | `agent_id`, revocation `reason` |
+| `delegation.create`, `delegation.revoke` | `delegation` / delegation ID | `agent_id`, the whole delegation, or the revocation `reason` |
+| `tool.register`, `tool.update`, `tool.trust` | `tool` / tool name | the definition and its hash (`previous_definition_hash`, `trust_reset` for updates); the new trust state, `reason` and the reviewed `definition_hash` for reviews |
+| `tool.assign`, `tool.unassign` | `agent` / agent ID | `tool` |
+| `policy.update`, `policy.restore` | `policy` / the new version number | `comment`, number of `rules` and `classifications`; `restored` (the old version) for a restore |
+
 
 ## Health
 
@@ -601,28 +643,62 @@ Errors: 404 `Agent not found` / `The agent is not assigned this tool`.
 ### `POST /gateway/authorize`
 
 *agent (signed)*. Asks whether the calling agent may use `tool` to perform `action` on `resource`.
-Body: `{"tool": "<tool name>", "action": "<action>", "resource": "<resource identifier>"}`.
+Body: `{"tool": "<tool name>", "action": "<action>", "resource": "<resource identifier>"}`, and
+optionally the context of the request ([context tracking](modules/m5-runtime-gateway.md#context-tracking)):
+`session_id` (1–128 letters, digits, `.`, `_`, `:` or `-`, starting with a letter or digit) and
+`task` (text, at most 500 characters). Both are recorded with the decision and never change it.
 Returns 200 with the recorded [Decision](#decision), whatever the decision is. The agent must
 proceed only when `decision` is `allow`.
 
 | Status | `detail` |
 |---|---|
-| 422 | Malformed tool name, action or resource |
+| 422 | Malformed tool name, action, resource, session ID or task |
 | 503 | `The gateway could not reach a decision; failing closed (deny)`: treat as a denial |
+
+### `POST /gateway/execute`
+
+*agent (signed)*. Has the gateway carry out the action ([the enforcing proxy](modules/m5-runtime-gateway.md#enforcing-decisions-the-proxy)).
+Body: as for `/authorize`, plus `arguments`, a JSON object passed to the tool unchanged (default
+`{}`; nested at most 32 levels, no `NaN` or `Infinity`). The gateway decides exactly as for
+`/authorize` and records the decision with `mode` `execute`. Only on `allow` does it call the
+tool: an HTTP `POST` to the tool's registered `endpoint`, signed with the gateway's key, without
+following redirects, waiting at most 10 s and reading at most 1 MiB. Returns 200 with
+`{"decision": <Decision>, "result": <the tool's JSON answer>}`; for any other decision the tool is
+not called and `result` is `null`. `decision.tool_status` is the tool's HTTP status, which may
+itself be an error (the tool's own answer is in `result`).
+
+| Status | `detail` |
+|---|---|
+| 409 | `Tool '<name>' cannot be called through the gateway: its endpoint is not an http(s) URL` (the decision is recorded; the tool was not called) |
+| 422 | As for `/authorize`, or `arguments` that are not a JSON object, too deeply nested, or contain NaN or Infinity |
+| 502 | `The tool did not answer (unreachable or timed out); the call may or may not have been carried out` |
+| 502 | `The tool's answer is larger than 1048576 bytes` |
+| 502 | `The tool's answer is not JSON` |
+| 503 | `Forwarding through the gateway is disabled: <how to fix it>`: `SECENTIC_GATEWAY_KEY` is missing or not the base64 of 32 bytes. Nothing is decided or recorded |
+| 503 | `The gateway could not reach a decision; failing closed (deny)` |
+
+### `GET /gateway/key`
+
+*admin*. The public key tools use to check that a call came from the gateway:
+`{"algorithm": "ed25519", "public_key": "<base64>", "key_id": "<sha256 hex>"}`. Give it to the
+tool's operator out of band; see [verifying forwarded calls](modules/m5-runtime-gateway.md#what-a-tool-checks).
+Errors: 503 `Forwarding through the gateway is disabled: ...`.
 
 ### `POST /gateway/simulate`
 
 *admin*. The [Decision](#decision) the gateway would make, without recording it. Body: `agent_id`,
-`tool`, `action`, `resource`, and optionally `at` (a timestamp, to ask about another moment).
+`tool`, `action`, `resource`, and optionally `at` (a timestamp, to ask about another moment),
+`session_id` and `task` (echoed back).
 With `at`, the delegations and the policy version in force at that moment are used (the response's
 `policy_version` says which); the agent's status, its tools and their trust are taken as they are
-now, because they keep no history yet. `id` in the response is `null`. Errors: 404 `Agent not
-found`; 503 as above.
+now, because they keep no history yet. `id` and `mode` in the response are `null`. Errors: 404
+`Agent not found`; 503 as above.
 
 ### `GET /gateway/decisions`
 
 *admin*. Recorded decisions, newest first. Optional query: `agent_id` (a UUID), `decision`
-(`allow`, `require_approval` or `deny`), `limit` (1–500, default 50).
+(`allow`, `require_approval` or `deny`), `session_id` (every request of one session), `mode`
+(`authorize` or `execute`), `limit` (1–500, default 50).
 
 ## Policy (M6)
 
@@ -633,19 +709,21 @@ rules, `created_at` `null`.
 
 ### `PUT /policy`
 
-*admin*. Saves the whole rule set as a new version, in force immediately. Body:
-`{"rules": [...], "comment": "<why>"}`, at most 200 rules with unique IDs
-([rule format](modules/m6-policy-engine.md#rules)). Returns 201 with the new [PolicyVersion](#policyversion).
+*admin*. Saves the whole policy as a new version, in force immediately. Body:
+`{"rules": [...], "classifications": [...], "comment": "<why>"}`: at most 200 rules with unique IDs
+([rule format](modules/m6-policy-engine.md#rules)) and at most 200 resource classifications
+([format](modules/m6-policy-engine.md#data-sensitivity); optional, default none). Returns 201 with
+the new [PolicyVersion](#policyversion), `created_by` the administrator who saved it.
 
 | Status | `detail` |
 |---|---|
 | 409 | `The policy was changed concurrently; reload it and try again` |
 | 413 | `Request body too large (limit 1048576 bytes)`: this endpoint accepts up to 1 MiB, every other one 64 KiB |
-| 422 | A malformed rule: unknown field or effect, duplicate ID, bad pattern, empty condition |
+| 422 | A malformed rule: unknown field or effect, duplicate ID, bad pattern, empty condition; or a malformed classification: unknown field, a label other than `public`, `internal`, `confidential` or `restricted`, no resources |
 
 ### `GET /policy/versions`
 
-*admin*. Every version, newest first: `[{"version": 1, "comment": "...", "rule_count": 2, "created_at": "..."}]`.
+*admin*. Every version, newest first: `[{"version": 1, "comment": "...", "rule_count": 2, "classification_count": 1, "created_by": "ali", "created_at": "..."}]`.
 
 ### `GET /policy/versions/{version}`
 
@@ -654,7 +732,21 @@ version 0 or a number too large.
 
 ### `POST /policy/versions/{version}/restore`
 
-*admin*. Saves that version's rules as a new version, in force immediately. Optional body:
+*admin*. Saves that version's rules and classifications as a new version, in force immediately. Optional body:
 `{"comment": "<text>"}` (default `Restored version N`). Returns 201 with the new
 [PolicyVersion](#policyversion). Errors: 404 `Policy version not found`; 409 as for `PUT /policy`.
 
+## Admin action log
+
+### `GET /admin/whoami`
+
+*admin*. The administrator the token belongs to: `{"actor": "ali"}` (`admin` for the shared
+`SECENTIC_ADMIN_TOKEN`). This is the name recorded for their changes.
+
+### `GET /admin/actions`
+
+*admin*. Changes made through the control plane, newest first, as [AdminAction](#adminaction)
+objects. Every endpoint that changes something records one, in the same transaction as the change;
+reads, dry runs and simulations record nothing. Optional query: `actor`, `action` (e.g.
+`agent.approve`), `target_id` (an agent ID, key ID, delegation ID, tool name or policy version),
+`limit` (1–500, default 100).

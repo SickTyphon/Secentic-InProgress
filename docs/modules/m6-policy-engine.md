@@ -6,7 +6,7 @@
 | Semester | FYP-I (weeks 13–14) |
 | Owners | Bakhtiar, Areeb (per proposal) |
 | Code | `app/policy.py`, `app/routers/policy.py`, `PolicyVersion` in `app/models.py` |
-| Tests | `tests/test_policy.py` |
+| Tests | `tests/test_policy.py`, `tests/test_context.py` (data sensitivity) |
 
 ## Purpose
 
@@ -46,6 +46,7 @@ decision explanations.*
 | `tool_trust` | the tool's trust state is listed | `["unknown", "suspicious"]` |
 | `actions` | the action matches a pattern: exact, a prefix ending in `*`, or `*` for all | `["payments:*", "email.send"]` |
 | `resources` | the resource matches a pattern: exact, a prefix ending in `*`, or `*` for all (ignoring case) | `["hr:*"]` |
+| `sensitivity` | the resource's sensitivity ([data sensitivity](#data-sensitivity)) is listed | `["confidential", "restricted"]` |
 
 Each condition lists 1–50 values. Unlike delegations, policy patterns may be broad (`*`,
 `crm:acc*`): a rule only ever restricts, so a broad rule is a strict rule. Resource patterns still
@@ -65,6 +66,36 @@ Misspelt or unknown fields are refused (422), because a condition that
 was silently ignored would make a rule apply to everything. A policy holds at most **200** rules,
 and a `PUT /policy` request may be up to 1 MiB (every other request is limited to 64 KiB).
 
+### Data sensitivity
+
+Besides its rules, a policy classifies resources by how sensitive their data is (step 5 of the
+proposal's authorization flow):
+
+```json
+"classifications": [
+  {"resources": ["crm:*"], "sensitivity": "internal", "description": "Customer data"},
+  {"resources": ["crm:accounts/*"], "sensitivity": "confidential"},
+  {"resources": ["crm:accounts/vip*", "hr:*"], "sensitivity": "restricted"}
+]
+```
+
+Each classification names 1–50 resource patterns (the same patterns as rules) and one label:
+`public`, `internal`, `confidential` or `restricted`; `description` is optional. A resource takes
+the **most sensitive** label of every classification that covers it, so `crm:accounts/vip-1` above
+is `restricted`, not `internal`: overlapping classifications can only make data more sensitive, and
+their order does not matter. Patterns are compared ignoring case, as in rules. A resource that no
+classification covers is `unclassified`, which rules can name too, for example to hold back data
+nobody has classified yet:
+
+```json
+{"id": "classify-first", "description": "Unclassified data needs a person until someone classifies it",
+ "effect": "require_approval", "when": {"sensitivity": ["unclassified"]}}
+```
+
+Classifications are part of the policy, so they are versioned, restored and explained with it, and
+a simulation at an earlier moment uses the classifications in force then. A policy holds at most
+200 classifications. Every gateway decision records the sensitivity it used.
+
 ### Only restrictions
 
 There is no `allow` effect. Delegations are the only thing that permits an action; policies can only
@@ -73,7 +104,8 @@ more permissive, and "what may this agent do?" is always answered by its delegat
 
 ## Evaluation
 
-For a request (agent, environment, delegator, tool, tool trust, action, resource). The delegator
+For a request (agent, environment, delegator, tool, tool trust, action, resource, and the
+resource's sensitivity under the same policy version). The delegator
 is the one of the delegation that allows the request (the oldest covering one, see
 [M3](m3-delegated-authority.md)); a rule on `delegators` never matches a request whose delegator
 is unknown.
@@ -88,13 +120,15 @@ same answer, and nothing is learned or guessed.
 
 ## Versions
 
-The policy is saved as a whole (`PUT /policy`, with a comment saying why). Each save creates a new
-numbered version, in force immediately; earlier versions are never changed. Before the first save
+The policy is saved as a whole (`PUT /policy`: rules, classifications and a comment saying why).
+Each save creates a new numbered version, in force immediately; earlier versions are never changed.
+Each version records the administrator who saved it (`created_by`, the name of their admin token),
+and the save appears in the [admin action log](../api-reference.md#admin-action-log). Before the first save
 the policy is version 0, with no rules. Every gateway decision records the version it used, so any
 past decision can be explained with the exact rules that applied.
 
-To go back, `POST /policy/versions/{version}/restore` saves an old version's rules as a **new**
-version: history is never rewritten.
+To go back, `POST /policy/versions/{version}/restore` saves an old version's rules and
+classifications as a **new** version: history is never rewritten.
 
 ## Endpoints
 
@@ -111,13 +145,14 @@ Full details in the [API reference](../api-reference.md#policy-m6).
 ## Using M6 from other modules
 
 ```python
-from app.policy import PolicyContext, evaluate_policy, version_in_force
+from app.policy import PolicyContext, evaluate_policy, sensitivity_of, version_in_force
 
 saved = version_in_force(db)                  # or version_in_force(db, at) for another moment
-version, rules = (saved.version, saved.rules) if saved else (0, [])
+version, rules, classifications = (saved.version, saved.rules, saved.classifications) if saved else (0, [], [])
+sensitivity = sensitivity_of(classifications, "crm:accounts/42")   # Sensitivity.confidential, say
 result = evaluate_policy(rules, version, PolicyContext(
     agent="billing-bot", environment="prod", tool="crm", tool_trust="trusted",
-    action="crm:update", resource="crm:accounts/42", delegator="ali"))
+    action="crm:update", resource="crm:accounts/42", delegator="ali", sensitivity=sensitivity.value))
 result.effect      # Decision.allow (nothing against it), Decision.require_approval or Decision.deny
 result.reasons     # one line per matching rule
 result.matched     # the matching rules
@@ -134,10 +169,12 @@ The gateway (M5) is the only caller today; the risk engine (M7) will add its own
 | JSON rules, no code | Rules can be validated, stored, versioned and explained; nothing executes. |
 | Unknown fields refused | A typo must not turn a narrow rule into one that applies to everything. |
 | Whole-policy versions, append-only | Any decision can be traced to the exact rules in force; rollback keeps history. |
+| Classifications live in the policy | Versioned and explained with the rules that use them; no second history to keep in step. |
+| The most sensitive label wins | Overlapping classifications can only make data more protected, never less. |
 
 ## Limitations and future work
 
 - Conditions are positive matches; there is no "except" or "not" yet, and no conditions on time of
-  day or data volume (the risk engine, M7, adds signals of that kind).
-- Policy changes are made with the shared admin token; who changed what is recorded only by the
-  comment until the audit log (M11).
+  day, data volume or session history (the risk engine, M7, adds signals of that kind). Sessions are
+  recorded (M5) but no rule matches on them yet.
+- Sensitivity is assigned by resource pattern; the gateway does not inspect the data itself.

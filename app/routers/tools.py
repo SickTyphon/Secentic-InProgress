@@ -4,12 +4,13 @@ from fastapi import APIRouter, Depends, HTTPException, Path
 from sqlalchemy.orm import Session
 from starlette.convertors import register_url_convertor
 
+from ..audit import record_admin_action
 from ..database import get_db
 from ..identity import SIGNED_REQUEST, AgentPrincipal, authenticate_agent
 from ..models import AgentStatus, AgentTool, Tool, ToolKind, TrustState, utcnow
 from ..schemas import ToolAssignmentResponse, ToolCreate, ToolDefinition, ToolResponse, TrustUpdate, error_responses
 from ..tools import TOOL_NAME_REGEX, assigned_tools, definition_update
-from .common import ADMIN, ADMIN_ERRORS, AgentId, PathIdConvertor, commit_or_409, get_agent_or_404, get_or_404, update_one
+from .common import ADMIN, ADMIN_ERRORS, AdminActor, AgentId, PathIdConvertor, commit_or_409, get_agent_or_404, get_or_404, update_one
 
 register_url_convertor("tool_name", PathIdConvertor(TOOL_NAME_REGEX.strip("^$")))
 ToolNamePath = Annotated[str, Path(pattern=TOOL_NAME_REGEX, description="Tool name")]
@@ -21,13 +22,15 @@ router = APIRouter(tags=["tools"])
 
 @router.post("/tools", response_model=ToolResponse, status_code=201, dependencies=ADMIN,
              responses=error_responses(*ADMIN_ERRORS, 409, 400, 413))
-def register_tool(payload: ToolCreate, db: Session = Depends(get_db)):
+def register_tool(payload: ToolCreate, actor: AdminActor, db: Session = Depends(get_db)):
     """Register a tool or MCP server. It starts as `unknown` until a reviewer trusts it."""
     if db.get(Tool, payload.name):
         raise HTTPException(status_code=409, detail="A tool with this name is already registered")
     now = utcnow()
     tool = Tool(**payload.model_dump(), trust_state=TrustState.unknown, trust_changed_at=now, created_at=now, updated_at=now)
     db.add(tool)
+    record_admin_action(db, actor, "tool.register", "tool", tool.name, definition_hash=tool.definition_hash,
+                        **payload.model_dump(mode="json", exclude={"name"}))
     commit_or_409(db, "A tool with this name is already registered")
     db.refresh(tool)
     return tool
@@ -51,7 +54,7 @@ def get_tool(tool_name: ToolNamePath, db: Session = Depends(get_db)):
 
 @router.put("/tools/{tool_name:tool_name}", response_model=ToolResponse, dependencies=ADMIN,
             responses=error_responses(*ADMIN_ERRORS, 404, 409, 400, 413))
-def update_tool(tool_name: ToolNamePath, payload: ToolDefinition, db: Session = Depends(get_db)):
+def update_tool(tool_name: ToolNamePath, payload: ToolDefinition, actor: AdminActor, db: Session = Depends(get_db)):
     """Replace a tool's definition. If the tool was trusted and anything a reviewer approved has
     changed, its trust drops back to `unknown` until someone reviews it again."""
     tool = get_or_404(db, Tool, tool_name, "Tool not found")
@@ -59,8 +62,11 @@ def update_tool(tool_name: ToolNamePath, payload: ToolDefinition, db: Session = 
     # review recorded in between must not end up approving this new, unreviewed definition.
     unchanged = db.query(Tool).filter(Tool.name == tool.name, Tool.updated_at == tool.updated_at,
                                       Tool.trust_changed_at == tool.trust_changed_at)
-    if not update_one(db, unchanged, definition_update(tool, payload.model_dump())):
+    previous_hash, values = tool.definition_hash, definition_update(tool, payload.model_dump())
+    if not update_one(db, unchanged, values):
         raise HTTPException(status_code=409, detail="The tool changed while it was being updated; reload it and try again")
+    record_admin_action(db, actor, "tool.update", "tool", tool.name, previous_definition_hash=previous_hash,
+                        trust_reset=Tool.trust_state in values, **payload.model_dump(mode="json"))
     db.commit()
     db.refresh(tool)
     return tool
@@ -68,7 +74,7 @@ def update_tool(tool_name: ToolNamePath, payload: ToolDefinition, db: Session = 
 
 @router.post("/tools/{tool_name:tool_name}/trust", response_model=ToolResponse, dependencies=ADMIN,
              responses=error_responses(*ADMIN_ERRORS, 404, 409, 400, 413))
-def set_trust(tool_name: ToolNamePath, payload: TrustUpdate, db: Session = Depends(get_db)):
+def set_trust(tool_name: ToolNamePath, payload: TrustUpdate, actor: AdminActor, db: Session = Depends(get_db)):
     """Record a review: trusted, suspicious, blocked, or back to unknown. Marking a tool trusted
     must name the definition that was reviewed (`reviewed_definition`, the tool's definition_hash)."""
     tool = get_or_404(db, Tool, tool_name, "Tool not found")
@@ -82,6 +88,8 @@ def set_trust(tool_name: ToolNamePath, payload: TrustUpdate, db: Session = Depen
         update = update.filter(Tool.updated_at == tool.updated_at, Tool.trust_changed_at == tool.trust_changed_at)
     if not update_one(db, update, {Tool.trust_state: state, Tool.trust_reason: payload.reason, Tool.trust_changed_at: utcnow()}):
         raise HTTPException(status_code=409, detail="The tool changed while the review was being recorded; review it again")
+    record_admin_action(db, actor, "tool.trust", "tool", tool.name, previous=tool.trust_state, trust_state=state,
+                        reason=payload.reason, definition_hash=tool.definition_hash)
     db.commit()
     db.refresh(tool)
     return tool
@@ -97,7 +105,7 @@ def list_agent_tools(agent_id: AgentId, db: Session = Depends(get_db)):
 
 @router.put("/agents/{agent_id:uuid_id}/tools/{tool_name:tool_name}", response_model=ToolAssignmentResponse,
             dependencies=ADMIN, responses=error_responses(*ADMIN_ERRORS, 404, 409))
-def assign_tool(agent_id: AgentId, tool_name: ToolNamePath, db: Session = Depends(get_db)):
+def assign_tool(agent_id: AgentId, tool_name: ToolNamePath, actor: AdminActor, db: Session = Depends(get_db)):
     """Allow the agent to use the tool. Assigning a tool twice is harmless."""
     agent = get_agent_or_404(db, agent_id)
     if agent.status == AgentStatus.pending_review:
@@ -109,6 +117,7 @@ def assign_tool(agent_id: AgentId, tool_name: ToolNamePath, db: Session = Depend
     if assignment is None:
         assignment = AgentTool(agent_id=agent.id, tool_name=tool.name)
         db.add(assignment)
+        record_admin_action(db, actor, "tool.assign", "agent", agent.id, tool=tool.name)
         commit_or_409(db, "The agent's tools changed concurrently; check them and retry")
         db.refresh(assignment)
     return assignment
@@ -116,13 +125,14 @@ def assign_tool(agent_id: AgentId, tool_name: ToolNamePath, db: Session = Depend
 
 @router.delete("/agents/{agent_id:uuid_id}/tools/{tool_name:tool_name}", status_code=204, dependencies=ADMIN,
                responses=error_responses(*ADMIN_ERRORS, 404))
-def unassign_tool(agent_id: AgentId, tool_name: ToolNamePath, db: Session = Depends(get_db)):
+def unassign_tool(agent_id: AgentId, tool_name: ToolNamePath, actor: AdminActor, db: Session = Depends(get_db)):
     """Take the tool away from the agent. Its next request for the tool is denied."""
     get_agent_or_404(db, agent_id)
     assignment = db.get(AgentTool, (agent_id, tool_name))
     if assignment is None:
         raise HTTPException(status_code=404, detail="The agent is not assigned this tool")
     db.delete(assignment)
+    record_admin_action(db, actor, "tool.unassign", "agent", agent_id, tool=tool_name)
     db.commit()
 
 

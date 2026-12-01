@@ -1,5 +1,6 @@
 # Secentic with PostgreSQL:  docker compose up --build
-# SECENTIC_ADMIN_TOKEN must be set, in the shell or in .env next to this file (see .env.example).
+# Set SECENTIC_ADMIN_TOKENS (or SECENTIC_ADMIN_TOKEN), and optionally SECENTIC_GATEWAY_KEY, in the shell
+# or in .env next to this file (see .env.example). Without an admin token, admin endpoints answer 503.
 services:
   db:
     image: postgres:16
@@ -22,7 +23,9 @@ services:
         condition: service_healthy
     environment:
       DATABASE_URL: postgresql+psycopg://secentic:secentic@db:5432/secentic
-      SECENTIC_ADMIN_TOKEN: ${SECENTIC_ADMIN_TOKEN:?set SECENTIC_ADMIN_TOKEN (at least 16 characters), see .env.example}
+      SECENTIC_ADMIN_TOKENS: ${SECENTIC_ADMIN_TOKENS:-}
+      SECENTIC_ADMIN_TOKEN: ${SECENTIC_ADMIN_TOKEN:-}
+      SECENTIC_GATEWAY_KEY: ${SECENTIC_GATEWAY_KEY:-}
     ports:
       - "8000:8000"
 

@@ -14,10 +14,11 @@ agent. If you want to know *what* Secentic is first, read [overview.md](overview
 7. [Running with Docker](#running-with-docker)
 8. [Running the tests](#running-the-tests)
 9. [Running the security evaluation](#running-the-security-evaluation)
-10. [Walkthrough: your first agent](#walkthrough-your-first-agent)
-11. [Administrator tasks](#administrator-tasks)
-12. [Connecting your own agent](#connecting-your-own-agent)
-13. [Troubleshooting](#troubleshooting)
+10. [Running the end-to-end scenario](#running-the-end-to-end-scenario)
+11. [Walkthrough: your first agent](#walkthrough-your-first-agent)
+12. [Administrator tasks](#administrator-tasks)
+13. [Connecting your own agent](#connecting-your-own-agent)
+14. [Troubleshooting](#troubleshooting)
 
 ## Requirements
 
@@ -48,13 +49,30 @@ cp .env.example .env               # Windows: copy .env.example .env
 python -c "import secrets; print(secrets.token_urlsafe(32))"
 ```
 
-Paste the printed value into `.env` as `SECENTIC_ADMIN_TOKEN`. Keep it secret: anyone holding it
-can administer every agent.
+Give every administrator their own token, generated as above, in `SECENTIC_ADMIN_TOKENS`:
+
+```bash
+SECENTIC_ADMIN_TOKENS=ali:<token for ali>,sara:<token for sara>
+```
+
+Each change an administrator makes is recorded under their name ([see who changed
+what](#see-who-changed-what)). A single shared `SECENTIC_ADMIN_TOKEN` still works, recorded as
+`admin`, but then nobody can tell administrators apart. Keep tokens secret: anyone holding one can
+administer every agent.
+
+To let the gateway call tools itself ([enforce decisions with the proxy](#enforce-decisions-with-the-proxy)),
+also give it a signing key, the base64 of 32 random bytes:
+
+```bash
+python -c "import base64, os; print(base64.b64encode(os.urandom(32)).decode())"
+```
 
 | Variable | Required | If missing | Meaning |
 |---|---|---|---|
 | `DATABASE_URL` | yes | the server refuses to start | SQLAlchemy URL of the database: `sqlite:///./secentic.db`, or `postgresql+psycopg://user:password@host:5432/dbname` |
-| `SECENTIC_ADMIN_TOKEN` | for admin endpoints | admin endpoints answer 503 | Bearer token for administrators; at least 16 characters, shorter values are refused |
+| `SECENTIC_ADMIN_TOKENS` | this or `SECENTIC_ADMIN_TOKEN`, for admin endpoints | admin endpoints answer 503 | One token per administrator: `name:token,name:token`. Names are 1–64 letters, digits, `.`, `_`, `@` or `-`; tokens at least 16 characters; names and tokens must all differ. Anything malformed disables admin access |
+| `SECENTIC_ADMIN_TOKEN` | this or `SECENTIC_ADMIN_TOKENS`, for admin endpoints | admin endpoints answer 503 | One shared token, recorded as the administrator `admin`; at least 16 characters, shorter values are refused |
+| `SECENTIC_GATEWAY_KEY` | for `POST /gateway/execute` | `/gateway/execute` and `/gateway/key` answer 503; `/gateway/authorize` works as before | The gateway's Ed25519 signing key for calls it forwards to tools: the base64 of 32 random bytes. Keep it secret: it lets its holder call every tool that trusts the gateway |
 | `TEST_DATABASE_URL` | no (tests only) | each test uses a temporary SQLite file | Run the test suite against another database, e.g. PostgreSQL. Its tables are dropped after every test, so never point it at real data. |
 
 `.env` is read when the server starts; restart the server after editing it.
@@ -80,16 +98,20 @@ root). To start again from an empty development database, stop the server and de
 
 ## The web console
 
-Open <http://localhost:8000/ui> and sign in with the admin token. Every administrator task in
+Open <http://localhost:8000/ui> and sign in with your admin token; the sidebar shows the name your
+changes are recorded under. Every administrator task in
 this guide can be done there as well as with `curl`; the console calls the same endpoints.
 
 | Page | What you do there |
 |---|---|
 | **Overview** | Counts of agents, tools and decisions; what needs your attention (agents waiting for review, unreviewed tools) with one-click approval; how the gateway decides, step by step; the latest decisions |
-| **Agents** (M1–M3) | Search and filter the inventory, onboard an agent. Each agent's page has tabs: its record (approve, reject, change owner or status), **Keys** (bind, revoke), **Delegations** (delegate with a form, revoke), **Tools** (assign, remove), **Test access** (simulate a gateway decision or check its delegations, now or at another time) and its **Decisions** |
+| **Agents** (M1–M3) | Search and filter the inventory, add an agent. Each agent's page has tabs: **Overview** (approve, reject, change owner or status), **What it may do** (its delegations: allow something, revoke), **Tools** (give, take away), **Try a request** (the simulator for this agent), **History** (its decisions) and **Keys** (add, revoke) |
 | **Tools** (M4) | The registry with trust filters; register a tool or MCP server, edit its definition, and trust, mark suspicious, reset or block it with a reason |
-| **Policy** (M6) | The rules in force written out as sentences; add, edit and delete rules in a draft, then save it as a new version with a comment; view and restore earlier versions |
-| **Gateway** (M5) | Simulate any request; the decision log filtered by outcome and agent, with every reason one click away |
+| **Policy** (M6) | The rules in force written out as sentences, and which resources hold sensitive data; add, edit and delete rules and classifications in a draft, then save it as a new version with a comment; view and restore earlier versions, with who saved each |
+| **Gateway** (M5) | **Try a request**: pick an agent, a tool, an action and the data from dropdowns (the tools it was given, what it may do, what was allowed to it and what it tried before; **Type another…** for anything else) and see what the gateway would decide, in plain words. Below it, the decision log, filtered by outcome and agent; click a row for every reason, or **View session** for everything one run tried |
+| **Admin log** | Every change made through the control plane, by whom, filterable by administrator |
+
+The console speaks plain English: actions read as "Update CRM" or "Send email", data as "CRM › accounts › 42", outcomes as "Needs approval". Hover over any of them to see the exact value the API uses (`crm:update`, `crm:accounts/42`, `require_approval`); IDs, key IDs, endpoints and hashes are under **Technical details**. A tool's **Display name** (its `description`) is shown instead of its name when it has one.
 
 The token is kept in that browser tab only (`sessionStorage`) and is forgotten when you close it
 or sign out. Agents do not use the console: their requests must be signed (see the [SDK](sdk.md)).
@@ -121,12 +143,13 @@ The `postgresql+psycopg://` prefix selects the `psycopg` driver installed by `re
 ## Running with Docker
 
 `docker-compose.yml` runs Secentic and PostgreSQL 16 together, which is how the prototype is
-deployed for demonstrations. Docker reads `SECENTIC_ADMIN_TOKEN` from the shell or from `.env`
-next to `docker-compose.yml`, and refuses to start without it; `DATABASE_URL` is set by the
-compose file and points at the bundled database.
+deployed for demonstrations. Docker reads `SECENTIC_ADMIN_TOKENS`, `SECENTIC_ADMIN_TOKEN` and
+`SECENTIC_GATEWAY_KEY` from the shell or from `.env` next to `docker-compose.yml` (without an admin
+token the server starts, but admin endpoints answer 503); `DATABASE_URL` is set by the compose file
+and points at the bundled database.
 
 ```bash
-cp .env.example .env               # set SECENTIC_ADMIN_TOKEN in it
+cp .env.example .env               # set SECENTIC_ADMIN_TOKENS (or SECENTIC_ADMIN_TOKEN) in it
 docker compose up --build -d
 curl http://localhost:8000/health  # {"status":"ok"}
 docker compose down                # add -v to delete the database volume as well
@@ -169,6 +192,42 @@ SECENTIC_ADMIN_TOKEN=<token> python -m evaluation.run_evaluation --url http://lo
 
 It exits with status 1 if any scenario gets an unexpected outcome. The evaluation adds agents,
 tools, delegations and a policy version to that server, so use a development database.
+
+## Running the end-to-end scenario
+
+An email assistant handles a customer email that hides a prompt injection; every tool call goes
+through the gateway's enforcing proxy ([what happens and why](evaluation.md#the-end-to-end-scenario)).
+In-process, on a throwaway database:
+
+```bash
+python -m examples.scenario
+```
+
+To watch it in the web console, run it against your server. The server needs
+`SECENTIC_GATEWAY_KEY` ([configuration](#configuration)); the script serves the demo tools itself
+on port 8001:
+
+```bash
+python -m examples.scenario --url http://localhost:8000 --admin-token <your admin token>
+```
+
+It prints every step with the gateway's answer, what the tools actually carried out, and a link that
+opens the whole session in the console's decision log (`/ui#/gateway/session/<id>`). It adds an
+agent, two tools, delegations and a policy version (with two rules naming only that agent) to the
+server, so use a development database. If Secentic runs in Docker, add
+`--tool-host host.docker.internal` so the container can reach the tools.
+
+To let Claude drive the agent instead of the script, install the Anthropic SDK and make credentials
+available as for any Anthropic SDK program (`ANTHROPIC_API_KEY`, or `ant auth login`), then add
+`--llm` (and optionally `--model`; the default is `claude-opus-5-5`):
+
+```bash
+pip install anthropic
+python -m examples.scenario --llm
+```
+
+Each run makes a few API calls, billed to your Anthropic account. The script exits with status 1 if
+any check fails.
 
 ## Walkthrough: your first agent
 
@@ -462,9 +521,35 @@ curl -s -X PUT -H "$ADMIN" -H "Content-Type: application/json" http://localhost:
    "effect": "deny", "when": {"environments": ["prod"], "actions": ["email.*"]}}
  ]}
 EOF
-curl -s -H "$ADMIN" http://localhost:8000/policy/versions                         # history
+curl -s -H "$ADMIN" http://localhost:8000/policy/versions                         # history, with who saved each
 curl -s -X POST -H "$ADMIN" http://localhost:8000/policy/versions/1/restore       # go back to version 1
 ```
+
+### Classify sensitive data
+
+The policy also says which resources hold sensitive data, and rules can match on it
+([M6](modules/m6-policy-engine.md#data-sensitivity)). A resource takes the most sensitive label that
+covers it; one nothing covers is `unclassified`. Classifications are saved with the rules, in the
+same `PUT /policy`:
+
+```bash
+curl -s -X PUT -H "$ADMIN" -H "Content-Type: application/json" http://localhost:8000/policy -d @- <<EOF
+{"comment": "Customer data is confidential; VIP accounts and HR are off limits",
+ "classifications": [
+  {"resources": ["crm:*"], "sensitivity": "internal"},
+  {"resources": ["crm:accounts/*"], "sensitivity": "confidential", "description": "Customer accounts"},
+  {"resources": ["crm:accounts/vip*", "hr:*"], "sensitivity": "restricted"}
+ ],
+ "rules": [
+  {"id": "no-restricted-data", "description": "Agents never touch restricted data",
+   "effect": "deny", "when": {"sensitivity": ["restricted"]}},
+  {"id": "confidential-changes", "description": "Changes to confidential data need a person",
+   "effect": "require_approval", "when": {"sensitivity": ["confidential"], "actions": ["crm:update"]}}
+ ]}
+EOF
+```
+
+Every decision then records the resource's `sensitivity`.
 
 ### Check decisions
 
@@ -472,11 +557,64 @@ See what the gateway decided, newest first, or ask what it *would* decide withou
 
 ```bash
 curl -s -H "$ADMIN" "http://localhost:8000/gateway/decisions?decision=deny&limit=20" | python -m json.tool
+curl -s -H "$ADMIN" "http://localhost:8000/gateway/decisions?session_id=<session id>"   # one session, in order
 curl -s -X POST -H "$ADMIN" -H "Content-Type: application/json" http://localhost:8000/gateway/simulate \
   -d '{"agent_id": "<agent id>", "tool": "crm", "action": "crm:update", "resource": "crm:accounts/42"}'
 ```
 
-Every decision lists its reasons in order; the first one of a DENY is what stopped it.
+Every decision lists its reasons in order; the first one of a DENY is what stopped it. When the agent
+sends them, a decision also shows its `session_id` and `task`: what the agent said it was doing. Use
+the session to read everything an agent attempted in one run, in order. Neither changes a decision.
+
+### Enforce decisions with the proxy
+
+With `POST /gateway/authorize` the agent asks and then calls the tool itself, so an agent that skips
+the question is not stopped. For tools reachable over HTTP, the gateway can call the tool itself
+instead (`POST /gateway/execute`), and the tool accepts only calls the gateway signed
+([how it works](modules/m5-runtime-gateway.md#enforcing-decisions-the-proxy)). The demo tool in
+`examples/demo_tool.py`, a small customer database, shows it end to end:
+
+1. Set `SECENTIC_GATEWAY_KEY` in `.env` ([configuration](#configuration)) and restart the server.
+2. Get the gateway's public key and start the tool with it, in a second terminal:
+
+   ```bash
+   curl -s -H "$ADMIN" http://localhost:8000/gateway/key        # {"public_key": "...", ...}
+   SECENTIC_GATEWAY_PUBLIC_KEY=<public_key> uvicorn examples.demo_tool:app --port 8001
+   ```
+
+3. Register it, trust it and give it to an agent, with a delegation, as for any tool (the same
+   server also runs a mailbox tool, `demo-mail`, at `/mail`; the end-to-end scenario uses both):
+
+   ```bash
+   curl -s -X POST -H "$ADMIN" -H "Content-Type: application/json" http://localhost:8000/tools -d '{
+     "name": "demo-crm", "kind": "tool", "provider": "Secentic examples", "endpoint": "http://localhost:8001/call",
+     "version": "1.0", "capabilities": ["read", "crm:update"], "resources": ["crm:*"]}'
+   # trust it (POST /tools/demo-crm/trust), assign it (PUT /agents/<id>/tools/demo-crm) and delegate
+   # read and crm:update on crm:accounts/* to the agent, as in the sections above
+   ```
+
+4. From the agent, through the gateway, then around it:
+
+   ```python
+   client.execute("demo-crm", "read", "crm:accounts/1")       # {"resource": ..., "record": {...}}
+   client.execute("demo-crm", "read", "hr:salaries/2026")     # ActionNotAllowed: the tool is never called
+   httpx.post("http://localhost:8001/call", json={"action": "read", "resource": "crm:accounts/1"})
+   # 401 {"detail": "Refused: Not a call forwarded by the gateway (no gateway signature)"}
+   ```
+
+The decision log shows each executed call with `mode` `execute` and the tool's HTTP status.
+
+### See who changed what
+
+Every change made through the control plane (approvals, keys, delegations, tools and their reviews,
+policy versions) is recorded with the administrator who made it, in the same transaction as the
+change itself. Reads and simulations are not recorded.
+
+```bash
+curl -s -H "$ADMIN" http://localhost:8000/admin/whoami                          # {"actor": "ali"}
+curl -s -H "$ADMIN" "http://localhost:8000/admin/actions?actor=sara&limit=20" | python -m json.tool
+curl -s -H "$ADMIN" "http://localhost:8000/admin/actions?target_id=<agent id>"  # everything done to one agent
+```
 
 ## Connecting your own agent
 
@@ -506,7 +644,11 @@ authority = client.delegations()      # what humans have delegated to this agent
 tools = client.tools()                # the tools it may use
 
 # Before every consequential action, ask the gateway, and act only if it allows:
-client.ensure_allowed("crm", "read", "crm:accounts/42")    # raises ActionNotAllowed otherwise
+client.new_session()                                       # group this run's actions in the decision log
+client.ensure_allowed("crm", "read", "crm:accounts/42", task="Summarise the account")   # raises ActionNotAllowed otherwise
+
+# Or, for tools that only the gateway may call, let the gateway call the tool:
+record = client.execute("demo-crm", "read", "crm:accounts/1")
 ```
 
 Rules an agent must follow:
@@ -538,8 +680,13 @@ Rules an agent must follow:
 | Server exits with `RuntimeError: DATABASE_URL is not set` | No `.env` in the project root, or it lacks `DATABASE_URL` | Create `.env` from `.env.example` in the project root (a `.env` elsewhere is not read) |
 | Server exits with `The inventory already holds duplicate agents ...` | A database from the first M1 version contains the same agent twice | Delete the duplicate rows, or the development database |
 | `ModuleNotFoundError: No module named 'app'` (or `secentic_sdk`) | The project root is not on Python's import path | Run the server, tests and `python -m` commands from the project root; for your own agent scripts, set `PYTHONPATH` to the project root |
-| 503 `Admin access is disabled: set SECENTIC_ADMIN_TOKEN ...` | Token unset or shorter than 16 characters | Set a long random token in `.env` and restart |
-| 401 `Invalid admin token` | Missing or wrong `Authorization` header | Send `Authorization: Bearer <token>` with the exact value from `.env` |
+| 503 `Admin access is disabled: ...` | No admin token is set, or the tokens are malformed. The message says which: an entry of `SECENTIC_ADMIN_TOKENS` that is not `name:token`, a token shorter than 16 characters, two administrators with the same name or token | Fix `.env` as the message says and restart |
+| 401 `Invalid admin token` | Missing or wrong `Authorization` header | Send `Authorization: Bearer <token>` with your own token from `SECENTIC_ADMIN_TOKENS` (or `SECENTIC_ADMIN_TOKEN`) |
+| 503 `Forwarding through the gateway is disabled: ...` | `SECENTIC_GATEWAY_KEY` is unset, or not the base64 of 32 bytes | Generate a key as in [configuration](#configuration) and restart; until then use `/gateway/authorize` |
+| 409 `Tool 'x' cannot be called through the gateway: its endpoint is not an http(s) URL` | `execute` on a tool reached some other way (e.g. an MCP server over stdio) | Use `/gateway/authorize` for that tool, or register an HTTP endpoint for it (which needs a new review) |
+| 502 `The tool did not answer (unreachable or timed out); ...` | The tool is down, its endpoint is wrong, or it took more than 10 s | Check the tool; the call may have been carried out, so look before retrying |
+| 502 `The tool's answer is not JSON` / `The tool's answer is larger than 1048576 bytes` | The tool answered something the gateway cannot pass on | Fix the tool to answer JSON of at most 1 MiB |
+| The demo tool answers 401 `Refused: ...` | The call did not come from the gateway, was for another tool, expired, was replayed, or the tool has another gateway key | Call it through `client.execute`; start it with the `public_key` from `GET /gateway/key` |
 | 401 `Missing signature headers (...)` | Agent endpoint called without signing | Use the SDK, or implement the signing protocol |
 | 401 `Request timestamp is outside the accepted window` | Agent clock more than 5 minutes off | Synchronise the clock |
 | 401 `Nonce has already been used (replayed request)` | The same signed request sent twice | Sign every request afresh (the SDK does this) |
@@ -598,5 +745,5 @@ Rules an agent must follow:
 | 409 `This public key has already been used; ...` after a rejection | The key belonged to a rejected registration and is retired | Generate a new key pair |
 | 409 `The key was revoked or rotated while this rotation was in progress; ...` | An administrator revoked the key during the rotation | Ask an administrator; if the key was revoked on purpose, a new key must be bound |
 | 409 `Tool is blocked` / `Pending agents cannot be given tools; ...` | Assigning a blocked tool, or to a pending agent | Unblock after review, or approve the agent first |
-| 422 `Extra inputs are not permitted` (in a policy rule) | A misspelt condition or field | Use only the documented conditions: agents, environments, tools, tool_trust, actions, resources |
+| 422 `Extra inputs are not permitted` (in a policy rule or classification) | A misspelt condition or field | Use only the documented conditions: agents, environments, delegators, tools, tool_trust, actions, resources, sensitivity; a classification has resources, sensitivity and description |
 | 422 `rule ids must be unique` | Two rules with the same `id` | Rename one |

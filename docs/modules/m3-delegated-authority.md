@@ -202,8 +202,12 @@ def request_action(body: ActionRequest, principal: AgentPrincipal = Depends(auth
   logins for people would let delegators sign their own grants.
 - Secentic does not know what the delegator is allowed to do, so it cannot stop someone from
   delegating more than they hold. Connecting to the organisation's permission system is future work.
-- Delegations are not yet enforced on real actions: that happens when the M5 gateway calls
-  `check_authority`.
-- Creating and revoking delegations is not yet written to an audit log (M11).
+- Context tracking (the proposal's "delegation and context tracking") is done at the gateway: each
+  request may carry the agent's `session_id` and `task`, recorded next to the delegation that
+  allowed it, and resources carry a sensitivity from the policy. See
+  [M5 context tracking](m5-runtime-gateway.md#context-tracking). The agent's stated task is recorded,
+  not checked against the delegation's task.
+- Creating and revoking delegations is recorded in the [admin action log](../api-reference.md#admin-action-log) with the administrator who did it; the
+  log becomes tamper-evident with M11.
 
 Residual risks for the whole system are in [security.md](../security.md#residual-risks).

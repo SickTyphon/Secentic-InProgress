@@ -1,6 +1,9 @@
+import uuid
+
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
+from ..audit import record_admin_action
 from ..database import get_db
 from ..delegation import check_authority, delegations_in_state
 from ..identity import SIGNED_REQUEST, AgentPrincipal, authenticate_agent
@@ -8,7 +11,7 @@ from ..models import AgentStatus, Delegation, DelegationState, DelegationStatus,
 from ..schemas import (
     AuthorityCheckRequest, AuthorityCheckResponse, DelegationCreate, DelegationResponse, RevokeRequest, error_responses,
 )
-from .common import ADMIN, ADMIN_ERRORS, AgentId, DelegationId, get_agent_or_404, get_or_404, update_one
+from .common import ADMIN, ADMIN_ERRORS, AdminActor, AgentId, DelegationId, get_agent_or_404, get_or_404, update_one
 
 router = APIRouter(tags=["delegation"])
 
@@ -21,13 +24,15 @@ def get_delegation_or_404(db: Session, agent_id: str, delegation_id: str) -> Del
 
 @router.post("/agents/{agent_id:uuid_id}/delegations", response_model=DelegationResponse, status_code=201,
              dependencies=ADMIN, responses=error_responses(*ADMIN_ERRORS, 404, 409, 400, 413))
-def create_delegation(agent_id: AgentId, payload: DelegationCreate, db: Session = Depends(get_db)):
+def create_delegation(agent_id: AgentId, payload: DelegationCreate, actor: AdminActor, db: Session = Depends(get_db)):
     """Record that a human delegates scoped, time-bound authority to an agent."""
     agent = get_agent_or_404(db, agent_id)
     if agent.status == AgentStatus.pending_review:
         raise HTTPException(status_code=409, detail="Pending agents cannot receive authority; approve the agent first")
-    delegation = Delegation(agent_id=agent.id, **payload.model_dump())
+    delegation = Delegation(id=str(uuid.uuid4()), agent_id=agent.id, **payload.model_dump())
     db.add(delegation)
+    record_admin_action(db, actor, "delegation.create", "delegation", delegation.id, agent_id=agent.id,
+                        **payload.model_dump(mode="json"))
     db.commit()
     db.refresh(delegation)
     return delegation
@@ -47,7 +52,8 @@ def get_delegation(agent_id: AgentId, delegation_id: DelegationId, db: Session =
 
 @router.post("/agents/{agent_id:uuid_id}/delegations/{delegation_id:uuid_id}/revoke", response_model=DelegationResponse,
              dependencies=ADMIN, responses=error_responses(*ADMIN_ERRORS, 404, 409, 400, 413))
-def revoke_delegation(agent_id: AgentId, delegation_id: DelegationId, payload: RevokeRequest | None = None, db: Session = Depends(get_db)):
+def revoke_delegation(agent_id: AgentId, delegation_id: DelegationId, actor: AdminActor, payload: RevokeRequest | None = None,
+                      db: Session = Depends(get_db)):
     """Withdraw a delegation. It stops granting authority immediately."""
     delegation = get_delegation_or_404(db, agent_id, delegation_id)
     # Only while it is still active, so a revocation landing at the same moment keeps its own time
@@ -56,6 +62,8 @@ def revoke_delegation(agent_id: AgentId, delegation_id: DelegationId, payload: R
     if not update_one(db, active, {Delegation.status: DelegationStatus.revoked, Delegation.revoked_at: utcnow(),
                                    Delegation.revocation_reason: payload.reason if payload else None}):
         raise HTTPException(status_code=409, detail="Delegation is already revoked")
+    record_admin_action(db, actor, "delegation.revoke", "delegation", delegation.id, agent_id=agent_id,
+                        reason=payload.reason if payload else None)
     db.commit()
     db.refresh(delegation)
     return delegation

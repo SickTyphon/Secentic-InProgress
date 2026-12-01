@@ -15,6 +15,51 @@ described in [docs/development.md](docs/development.md#changelog).
   Timestamps sent to the API (delegation windows) must include a timezone.
 - Development databases from the first M1 version keep working: their fingerprints are updated
   at startup. If one holds the same agent twice, the server explains and stops; delete it.
+- **Delete development databases** (e.g. `secentic.db`) once more: `gateway_decisions` and
+  `policy_versions` have new columns and there is a new `admin_actions` table. There are no
+  migrations; the server creates the new schema on an empty database.
+- Give each administrator their own token in `SECENTIC_ADMIN_TOKENS` (`name:token,...`), so their
+  changes are recorded under their name. `SECENTIC_ADMIN_TOKEN` still works, recorded as `admin`;
+  Docker no longer refuses to start without it. See `.env.example`.
+
+### Added after the FYP-I completeness review
+
+- M5 enforcing proxy: `POST /gateway/execute` decides exactly like `/authorize`, and only on `allow`
+  calls the tool itself, signed with the gateway's Ed25519 key (`SECENTIC_GATEWAY_KEY`). Tools that
+  verify the signature (`GatewayVerifier` in the SDK) accept nothing else, so they cannot be called
+  around the gateway; each call is for one tool, expires after 60 s and is accepted once. Redirects
+  are not followed. `GET /gateway/key` gives tools the public key. `examples/demo_tool.py` is a
+  complete tool that only the gateway can call; `client.execute(...)` in the SDK.
+- Context tracking: gateway requests may carry a `session_id` and a `task`, recorded with the
+  decision (never used to decide). `GET /gateway/decisions?session_id=...` replays one session.
+- M6 data sensitivity: a policy can classify resources as `public`, `internal`, `confidential` or
+  `restricted` (`classifications`, versioned with the rules); the most sensitive label that covers a
+  resource applies, `unclassified` otherwise. Rules can match on it (`"sensitivity": [...]`) and every
+  decision records it.
+- Admin action log: every change made through the control plane is recorded with the administrator
+  who made it, in the same transaction as the change (`GET /admin/actions`, `GET /admin/whoami`).
+  Policy versions record who saved them (`created_by`).
+- Web console: an **Admin log** page; the name you are signed in as; sensitivity, task, session and
+  proxied calls in the decision log; data sensitivity and the sensitivity condition in the policy
+  editor; who saved each policy version.
+- The decision log's `mode` says whether the agent asked (`authorize`) or the gateway made the call
+  (`execute`), and `tool_status` records the tool's HTTP status.
+- End-to-end scenario: `python -m examples.scenario` runs an email assistant through a task whose
+  input hides a prompt injection; every tool call goes through the enforcing proxy, and the run
+  checks from the tools' side that no injected action was carried out. `--url` runs it against a
+  server and prints a console link to the session (`/ui#/gateway/session/<id>`); `--llm` lets
+  Claude drive the agent (optional, `pip install anthropic`). `examples/demo_tool.py` gains a
+  mailbox tool (`demo-mail`, at `/mail`).
+- SDK: `execute` raises `ToolCallFailed` when the tool answers with an error status, instead of
+  returning the error as a result.
+- Web console in plain English: actions, data, outcomes, review states and the gateway's reasons
+  are shown in words ("Update CRM", "CRM › accounts › 42", "Needs approval", "Allowed by ali, for
+  …"), with the exact value as a tooltip; tools show their description as a display name; IDs,
+  hashes and endpoints are folded under **Technical details**; the admin log reads "Approved an
+  agent" instead of `agent.approve`. The simulator (**Gateway → Try a request**, and each agent's
+  **Try a request** tab) picks the tool, action and data from dropdowns built from what the agent
+  was given, what was delegated to it and what it tried before, with **Type another…** for
+  anything else. No API changed.
 
 ### Added after reviewing the code against the FYP-I proposal
 

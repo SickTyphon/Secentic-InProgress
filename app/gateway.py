@@ -12,7 +12,8 @@ reason behind it:
   6. a delegation in force covers the action on the resource         (M3)
   7. the tool is trusted; unknown or suspicious tools need approval   (M4)
   8. no policy rule denies the request or requires approval, given the
-     agent, its environment, the delegator, tool, action and resource (M6)
+     agent, its environment, the delegator, tool, action, resource and
+     the resource's sensitivity (from the policy's classifications)     (M6)
 
 Checks 1-6 stop at the first failure with DENY. Otherwise the most restrictive of 7 and 8 decides.
 The gateway router records every decision and fails closed if anything here raises.
@@ -23,8 +24,8 @@ from datetime import datetime
 from sqlalchemy.orm import Session
 
 from .delegation import authority_in_force, normalize_action, normalize_resource, pattern_matches
-from .models import Agent, AgentStatus, AgentTool, Decision, Tool, TrustState, as_utc, utcnow
-from .policy import PolicyContext, evaluate_policy, version_in_force
+from .models import Agent, AgentStatus, AgentTool, Decision, Sensitivity, Tool, TrustState, as_utc, utcnow
+from .policy import PolicyContext, evaluate_policy, sensitivity_of, version_in_force
 
 FAIL_CLOSED_REASON = "The gateway could not reach a decision; failing closed (deny)"
 
@@ -38,16 +39,21 @@ class GatewayResult:
     matched_rules: list[str]
     delegation_id: str | None
     policy_version: int
+    sensitivity: Sensitivity = Sensitivity.unclassified
+    # For an allowed request: the endpoint of the tool as it was when the decision was made, so the
+    # gateway forwards only to the definition that was checked (and trusted).
+    endpoint: str | None = None
 
 
 def decide(db: Session, agent: Agent, tool_name: str, action: str, resource: str, at: datetime | None = None) -> GatewayResult:
     """The decision for this request. With `at`, delegations and the policy are taken as they were
     at that moment; the agent, its tools and their trust as they are now (they keep no history)."""
     saved = version_in_force(db, at)
-    version, rules = (saved.version, saved.rules) if saved else (0, [])
+    version, rules, classifications = (saved.version, saved.rules, saved.classifications or []) if saved else (0, [], [])
+    sensitivity = Sensitivity.unclassified
 
     def deny(reason: str) -> GatewayResult:
-        return GatewayResult(Decision.deny, [reason], [], None, version)
+        return GatewayResult(Decision.deny, [reason], [], None, version, sensitivity)
 
     if agent.status != AgentStatus.active:
         return deny(f"Agent is {agent.status.value}")
@@ -58,6 +64,7 @@ def decide(db: Session, agent: Agent, tool_name: str, action: str, resource: str
         return deny(f"Invalid request: {exc}")
     except OverflowError:
         return deny("Invalid request: time out of range")
+    sensitivity = sensitivity_of(classifications, resource)  # recorded with denials too
     tool = db.get(Tool, tool_name)
     if tool is None or db.get(AgentTool, (agent.id, tool_name)) is None:
         return deny(f"Agent '{agent.name}' is not allowed to use tool '{tool_name}'")
@@ -75,13 +82,16 @@ def decide(db: Session, agent: Agent, tool_name: str, action: str, resource: str
     decision = Decision.allow
     reasons = [f"Tool '{tool_name}' ({tool.trust_state.value}) is assigned to the agent and provides '{action}' on '{resource}'",
                authority.reason]
+    if sensitivity != Sensitivity.unclassified:
+        reasons.append(f"Resource '{resource}' is classified {sensitivity.value} by policy version {version}")
     if tool.trust_state != TrustState.trusted:
         decision = Decision.require_approval
         reasons.append(f"Tool '{tool_name}' is {tool.trust_state.value}: a person must approve its use")
 
     context = PolicyContext(agent.name, agent.environment, tool_name, tool.trust_state.value, action, resource,
-                            authority.delegation.delegator)
+                            authority.delegation.delegator, sensitivity.value)
     policy = evaluate_policy(rules, version, context)
     reasons += policy.reasons
     decision = max(decision, policy.effect, key=_RESTRICTIVENESS.__getitem__)
-    return GatewayResult(decision, reasons, [rule["id"] for rule in policy.matched], authority.delegation.id, version)
+    return GatewayResult(decision, reasons, [rule["id"] for rule in policy.matched], authority.delegation.id, version,
+                         sensitivity, tool.endpoint if decision == Decision.allow else None)

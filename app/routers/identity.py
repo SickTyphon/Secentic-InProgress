@@ -4,13 +4,14 @@ from fastapi import APIRouter, Depends, Header, HTTPException
 from sqlalchemy.orm import Session
 
 from .. import crypto
+from ..audit import record_admin_action
 from ..database import get_db
 from ..identity import (
     HEADER_PROOF, KEY_ALREADY_USED, SIGNED_REQUEST, AgentPrincipal, authenticate_agent, key_was_used, new_agent_key,
 )
 from ..models import AgentKey, KeyStatus, utcnow
 from ..schemas import SIGNATURE_REGEX, AgentKeyResponse, AgentResponse, PublicKeyRequest, RevokeRequest, error_responses
-from .common import ADMIN, ADMIN_ERRORS, AgentId, KeyId, commit_or_409, get_agent_or_404, get_or_404, update_one
+from .common import ADMIN, ADMIN_ERRORS, AdminActor, AgentId, KeyId, commit_or_409, get_agent_or_404, get_or_404, update_one
 
 router = APIRouter(tags=["identity"])
 
@@ -25,7 +26,7 @@ def list_keys(agent_id: AgentId, db: Session = Depends(get_db)):
 
 @router.post("/agents/{agent_id:uuid_id}/keys", response_model=AgentKeyResponse, status_code=201, dependencies=ADMIN,
              responses=error_responses(*ADMIN_ERRORS, 404, 409, 400, 413))
-def bind_key(agent_id: AgentId, payload: PublicKeyRequest, db: Session = Depends(get_db)):
+def bind_key(agent_id: AgentId, payload: PublicKeyRequest, actor: AdminActor, db: Session = Depends(get_db)):
     """Bind a public key supplied out of band by the agent's operator. Used for manually
     onboarded agents and to recover an agent after its key was revoked."""
     agent = get_agent_or_404(db, agent_id)
@@ -33,6 +34,7 @@ def bind_key(agent_id: AgentId, payload: PublicKeyRequest, db: Session = Depends
         raise HTTPException(status_code=409, detail="Agent already has an active key; revoke it first")
     key = new_agent_key(db, agent, payload.public_key)
     key_id = key.key_id
+    record_admin_action(db, actor, "key.bind", "key", key_id, agent_id=agent.id)
     commit_or_409(db, lambda: KEY_ALREADY_USED if key_was_used(db, key_id)
                   else "The agent's keys changed concurrently; check them and retry")
     db.refresh(key)
@@ -41,7 +43,8 @@ def bind_key(agent_id: AgentId, payload: PublicKeyRequest, db: Session = Depends
 
 @router.post("/agents/{agent_id:uuid_id}/keys/{key_id:key_id}/revoke", response_model=AgentKeyResponse,
              dependencies=ADMIN, responses=error_responses(*ADMIN_ERRORS, 404, 409, 400, 413))
-def revoke_key(agent_id: AgentId, key_id: KeyId, payload: RevokeRequest | None = None, db: Session = Depends(get_db)):
+def revoke_key(agent_id: AgentId, key_id: KeyId, actor: AdminActor, payload: RevokeRequest | None = None,
+               db: Session = Depends(get_db)):
     """Revoke the agent's active key. It stops authenticating immediately and can never be bound
     again. A key that is no longer active is refused, naming the agent's current key: if a stolen key
     was already rotated away, revoking the old one would cut nothing off."""
@@ -56,6 +59,7 @@ def revoke_key(agent_id: AgentId, key_id: KeyId, payload: RevokeRequest | None =
         successor = f"the agent's active key is {current.key_id}" if current else "the agent has no active key"
         raise HTTPException(status_code=409, detail=f"Key is not active ({db.get(AgentKey, key_id).status.value}); "
                                                     f"{successor}. Revoke that key, or disable the agent")
+    record_admin_action(db, actor, "key.revoke", "key", key.key_id, agent_id=agent_id, reason=payload.reason if payload else None)
     db.commit()
     db.refresh(key)
     return key

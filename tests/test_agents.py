@@ -282,7 +282,7 @@ def test_reject_cannot_undo_a_concurrent_approval(client, admin, make_agent, ses
         assert pending.status == AgentStatus.pending_review
         assert client.post(f"/agents/{agent['id']}/approve", params={"owner": "ali"}, headers=admin).status_code == 200
         with pytest.raises(HTTPException) as refused:
-            reject_registration(agent["id"], db=stale)
+            reject_registration(agent["id"], actor="admin", db=stale)
     assert refused.value.status_code == 409
     assert client.get(f"/agents/{agent['id']}", headers=admin).json()["status"] == "active"
     with session_factory() as db:
@@ -298,7 +298,7 @@ def test_a_stale_approval_cannot_reactivate_a_disabled_agent(client, admin, make
         assert client.post(f"/agents/{agent['id']}/approve", params={"owner": "ali"}, headers=admin).status_code == 200
         assert client.post(f"/agents/{agent['id']}/status", json={"status": "disabled"}, headers=admin).status_code == 200
         with pytest.raises(HTTPException) as refused:
-            approve_agent(agent["id"], owner="mallory", db=stale)
+            approve_agent(agent["id"], owner="mallory", actor="admin", db=stale)
     assert refused.value.status_code == 409
     after = client.get(f"/agents/{agent['id']}", headers=admin).json()
     assert (after["status"], after["owner"]) == ("disabled", "ali")
@@ -310,7 +310,7 @@ def test_approval_after_a_concurrent_rejection_is_404(client, admin, make_agent,
         pending = stale.get(Agent, agent["id"])  # noqa: F841 (kept: a session holds loaded objects only weakly)
         assert client.delete(f"/agents/{agent['id']}", headers=admin).status_code == 204
         with pytest.raises(HTTPException) as refused:  # was a 500 (StaleDataError)
-            approve_agent(agent["id"], owner="ali", db=stale)
+            approve_agent(agent["id"], owner="ali", actor="admin", db=stale)
     assert refused.value.status_code == 404
 
 
@@ -381,7 +381,7 @@ def test_a_key_bound_during_a_rejection_is_retired_too(client, admin, session_fa
         assert pending.keys == []  # the rejection read the agent (no keys yet) ...
         key = SdkKey.generate()                          # ... then an administrator bound one
         assert client.post(f"/agents/{agent['id']}/keys", json={"public_key": key.public_key}, headers=admin).status_code == 201
-        reject_registration(agent["id"], db=stale)
+        reject_registration(agent["id"], actor="admin", db=stale)
     with session_factory() as db:
         assert key_was_used(db, key.key_id)  # it can never be enrolled again
 
@@ -406,7 +406,7 @@ def test_a_key_cannot_be_bound_to_an_agent_rejected_meanwhile(client, admin, ses
         pending = stale.get(Agent, agent["id"])  # noqa: F841 (kept: a session holds loaded objects only weakly)
         assert client.delete(f"/agents/{agent['id']}", headers=admin).status_code == 204
         with pytest.raises(HTTPException) as refused:
-            bind_key(agent["id"], PublicKeyRequest(public_key=key.public_key), db=stale)
+            bind_key(agent["id"], PublicKeyRequest(public_key=key.public_key), actor="admin", db=stale)
     assert refused.value.status_code == 409
     with session_factory() as db:
         assert db.get(AgentKey, key.key_id) is None

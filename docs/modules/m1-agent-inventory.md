@@ -162,4 +162,5 @@ Full details in the [API reference](../api-reference.md#inventory-m1).
   by rejecting the registration; an admin-issued enrollment token would prevent it entirely
   (see [security.md](../security.md#residual-risks)).
 - Lists are not paginated.
-- Changes to agents are not yet written to an audit log (M11).
+- Changes to agents (onboarding, approval, rejection, owner and status) are recorded in the
+  [admin action log](../api-reference.md#admin-action-log) with the administrator who made them; the log becomes tamper-evident with M11.

@@ -291,6 +291,8 @@ Registration with a key goes through `POST /agents/register` (M1).
   agent; an admin-issued enrollment token would remove that window.
 - Keys do not expire on their own; rotation is up to the agent's operator.
 - Agents need a clock within 5 minutes of the server's.
-- Key events are not yet written to an audit log (M11).
+- Administrators' key bindings and revocations are recorded in the [admin action log](../api-reference.md#admin-action-log); an agent's own key
+  rotations are visible in its key history (`GET /agents/{agent_id}/keys`). Both become
+  tamper-evident with M11.
 
 Residual risks for the system as a whole are listed in [security.md](../security.md#residual-risks).

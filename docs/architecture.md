@@ -25,10 +25,13 @@ app/
   database.py         engine and sessions from DATABASE_URL (foreign keys enforced on SQLite too);
                       get_db(); create_tables()
   models.py           SQLAlchemy models: Agent, AgentKey, UsedNonce, Delegation, Tool, AgentTool,
-                      PolicyVersion, GatewayDecision, SystemSetting, RetiredKey, and their enums
+                      PolicyVersion, GatewayDecision, AdminAction, SystemSetting, RetiredKey, and
+                      their enums (including Sensitivity and GatewayMode)
   schemas.py          Pydantic request/response models; bounded input types (NonBlankStr,
                       Description, UtcInput, ...) with matching OpenAPI patterns; error_responses
-  admin_auth.py       require_admin: bearer-token authentication for the control plane
+  admin_auth.py       require_admin: bearer-token authentication for the control plane; named
+                      tokens (SECENTIC_ADMIN_TOKENS), returning the administrator's name
+  audit.py            record_admin_action: the admin action log entry, added to the change's commit
   request_guards.py   trailing-slash handling, body size limit (413), the 422 and 405 handlers,
                       database errors as 503
   crypto.py           M2 primitives: key decoding (weak-key blocklist), canonical request, verify
@@ -38,11 +41,12 @@ app/
                       pattern matching, check_authority
   tools.py            M4 rules: tool names, definition changes that reset trust
   gateway.py          M5 decision pipeline: decide()
+  forwarding.py       M5 enforcing proxy: the gateway's signing key, signed calls to tools, forward()
   policy.py           M6 engine: rule validation and normalisation, matching, evaluate_policy,
-                      version_in_force
+                      sensitivity_of (resource classifications), version_in_force
   utils.py            M1 helpers: fingerprint computation and startup fingerprint refresh
   routers/
-    common.py         shared by every router: ADMIN dependency, ADMIN_ERRORS, path ID types
+    common.py         shared by every router: ADMIN dependency, AdminActor, ADMIN_ERRORS, path ID types
                       (AgentId, KeyId, DelegationId) and their URL convertors,
                       get_or_404, get_agent_or_404, commit_or_409, update_one
     agents.py         M1 endpoints: register, onboard, list, review queue, get, reject,
@@ -52,13 +56,19 @@ app/
                       (admin), the agent's own delegations (agent)
     tools.py          M4 endpoints: the registry, trust reviews, tool assignments (admin),
                       the agent's own tools (agent)
-    gateway.py        M5 endpoints: authorize (agent), simulate and the decision log (admin)
+    gateway.py        M5 endpoints: authorize and execute (agent), the gateway key, simulate and
+                      the decision log (admin)
     policy.py         M6 endpoints: the policy in force, versions, restore (admin)
+    admin.py          whoami and the admin action log (admin)
     ui.py             serves the web console (/ui) with its security headers; not part of the API
   ui/                 the web console: index.html, app.js (plain JavaScript, no build step), app.css
-secentic_sdk/         Python SDK used by agents (key handling, request signing, client)
+secentic_sdk/         Python SDK used by agents (key handling, request signing, client) and by
+                      tools behind the proxy (GatewayVerifier)
 examples/
   demo_agent.py       runnable agent used in the user guide walkthrough
+  demo_tool.py        demo tools (a CRM and a mailbox) that only the gateway may call
+  scenario.py         end-to-end scenario: an agent, scripted or driven by Claude, whose every
+                      tool call goes through the gateway, facing a prompt injection
 evaluation/
   run_evaluation.py   security evaluation: labelled benign and attack scenarios, success metrics
 tests/
@@ -68,6 +78,10 @@ tests/
   test_delegation.py  M3 behaviour, including over-broad grants and path traversal
   test_tools.py       M4 behaviour, including the rug pull
   test_gateway.py     M5 behaviour: every check, prompt injection, failing closed
+  test_forwarding.py  M5 enforcing proxy: forwarding, direct calls refused, replay, expiry, redirects
+  test_context.py     context tracking: session and task, data sensitivity and rules on it
+  test_admin_log.py   named admin tokens and the admin action log
+  test_scenario.py    the end-to-end scenario: every injected action stopped, scripted and LLM-driven
   test_policy.py      M6 behaviour: versions, rule validation, the evaluation itself
   test_input_safety.py hostile input: control characters, malformed IDs, oversized and nested bodies;
                       routing (405 and Allow, /agents without slash, HEAD /health)
@@ -101,15 +115,17 @@ flowchart LR
     admin(["Administrator<br/>(human)"]) -->|"Authorization: Bearer token"| ra["require_admin"]
     agent(["AI agent"]) -->|"Ed25519-signed request"| aa["authenticate_agent"]
     agent -->|"unsigned, or signed by<br/>the key being enrolled"| reg["POST /agents/register"]
-    ra --> cp["Control-plane endpoints<br/>inventory, keys, delegations, tools,<br/>policy, simulation, decision log"]
-    aa --> ap["Agent endpoints<br/>/gateway/authorize,<br/>/identity/whoami, /identity/rotate,<br/>/identity/delegations, /identity/tools"]
+    ra --> cp["Control-plane endpoints<br/>inventory, keys, delegations, tools,<br/>policy, simulation, decision log,<br/>admin action log"]
+    aa --> ap["Agent endpoints<br/>/gateway/authorize, /gateway/execute,<br/>/identity/whoami, /identity/rotate,<br/>/identity/delegations, /identity/tools"]
     cp --> db[("Database")]
     ap --> db
     reg --> db
+    ap -->|"execute: allowed calls only,<br/>signed with the gateway's key"| tool(["Tool behind the proxy"])
 ```
 
-- **Administrators** (humans) use a bearer token (`require_admin` in `app/admin_auth.py`). This is
-  an MVP stand-in for single sign-on, which is out of scope.
+- **Administrators** (humans) use a bearer token (`require_admin` in `app/admin_auth.py`), one per
+  person, which names them: every change they make is recorded under that name. This is an MVP
+  stand-in for single sign-on, which is out of scope.
 - **Agents** prove possession of their private key on every request (`authenticate_agent` in
   `app/identity.py`). They never use the admin token, and the admin token is not an agent identity.
 - `POST /agents/register` and `GET /health` are the only endpoints usable without either.
@@ -122,9 +138,12 @@ This separation is a requirement of M2: agent identity is kept apart from human 
 
 1. Bodies over 64 KiB (1 MiB for `PUT /policy`) are refused (413). FastAPI validates the path, query
    and body (422 on bad input).
-2. `require_admin` compares the bearer token with `SECENTIC_ADMIN_TOKEN` in constant time
-   (503 if the server has no usable token, 401 if it does not match).
-3. The endpoint runs with a database session from `get_db`, commits, and returns a response model.
+2. `require_admin` compares the bearer token with every configured token (`SECENTIC_ADMIN_TOKENS`
+   and `SECENTIC_ADMIN_TOKEN`) in constant time and returns the matching administrator's name
+   (503 if the tokens are missing or malformed, 401 if none matches).
+3. The endpoint runs with a database session from `get_db`. If it changes something, it adds an
+   entry to the admin action log (`record_admin_action`) in the same session, commits both together,
+   and returns a response model.
 
 ### Signed agent request
 
@@ -153,6 +172,10 @@ The full protocol, including the exact canonical format, is specified in
 authenticated, `decide()` in `app/gateway.py` checks the tool (M4), the delegation (M3), the tool's
 trust and the policy (M6) in a fixed order, the router records the decision, and the agent gets
 ALLOW, DENY or REQUIRE APPROVAL with every reason. Details: [M5](modules/m5-runtime-gateway.md#the-decision).
+
+`POST /gateway/execute` makes the same decision; on ALLOW, `app/forwarding.py` then signs the call
+with the gateway's key and POSTs it to the tool's endpoint, and the router records the tool's HTTP
+status on the decision. Details: [the enforcing proxy](modules/m5-runtime-gateway.md#enforcing-decisions-the-proxy).
 
 ### Startup
 
@@ -239,7 +262,9 @@ erDiagram
     policy_versions {
         int version PK "highest is in force"
         json rules
+        json classifications "resource patterns and their sensitivity"
         string comment
+        string created_by "administrator who saved it"
         datetime created_at
     }
     gateway_decisions {
@@ -255,6 +280,20 @@ erDiagram
         char36 delegation_id
         int policy_version
         datetime decided_at
+        string128 session_id "the agent's claim, indexed"
+        string task "the agent's claim"
+        enum sensitivity "unclassified / public / internal / confidential / restricted"
+        enum mode "authorize / execute"
+        int tool_status "execute: the tool's HTTP status"
+    }
+    admin_actions {
+        char36 id PK "UUID"
+        string64 actor "name of the admin token used"
+        string64 action "e.g. agent.approve, policy.update"
+        string32 target_type "agent / key / delegation / tool / policy"
+        string256 target_id
+        json details "what changed"
+        datetime at
     }
     system_settings {
         string64 key PK "e.g. fingerprint_format"
@@ -286,6 +325,10 @@ neither can overwrite the other); approving or updating a tool applies only if t
 change since it was read; and approving or rejecting an agent applies only `WHERE status =
 'pending_review'`. A tool's
 `definition_hash` is computed from its fields, not stored.
+
+Every change made through the control plane adds an `admin_actions` row in the same transaction as
+the change, so the log and the data cannot disagree: a refused or rolled-back change leaves no
+entry, and no change is stored without one.
 
 All timestamps are stored in UTC. SQLite returns them without a timezone, so code compares stored
 times through `as_utc()` (in `app/models.py`), and API responses always state the offset (`Z`)
@@ -362,5 +405,5 @@ Diagram and rules: [M4](modules/m4-agent-tool-registry.md#trust).
 | M8 Human Approval | Acts on `require_approval` decisions by their ID in `gateway_decisions`, binding the approval to that exact agent, tool, action and resource. |
 | M9 Activity & Investigation | Builds on the decision log (`GET /gateway/decisions`) and adds search and the activity graph. |
 | M10 Quarantine | Builds on disabling agents, revoking keys and delegations, and blocking tools. |
-| M11 Audit | Hash-chains the decision log and every administrative change (approvals, keys, delegations, trust, policy versions). |
+| M11 Audit | Hash-chains the decision log and the admin action log (`admin_actions`, which already records every administrative change with its actor). |
 | M12 Dashboard | Reads the inventory, registry, decision log and policy versions; delegations versus decisions give granted-versus-used permission analytics. |

@@ -6,8 +6,14 @@
     # ...an administrator approves the agent...
     client.whoami()
     client.ensure_allowed("crm", "read", "crm:accounts/42")   # ask the gateway before acting
+    client.execute("crm", "read", "crm:accounts/42")          # or let the gateway call the tool
     new_key = AgentKey.generate()                # persist new_key.to_pem() first, then:
     client.rotate_key(new_key)
+
+Tools that should only ever be called through the gateway check each call with GatewayVerifier:
+
+    verifier = GatewayVerifier(gateway_public_key, tool="crm")
+    call = verifier.verify(request_headers, request_body)    # raises InvalidGatewayCall
 
 Each request is signed over the canonical string below (it must match app/crypto.py):
 
@@ -17,13 +23,20 @@ import base64
 import hashlib
 import json
 import secrets
+import threading
 import time
+from collections.abc import Mapping
 
 import httpx
+from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import serialization
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 
 SIGNATURE_VERSION = "SECENTIC-V1"
+# Calls the gateway forwards to tools (must match app/forwarding.py).
+GATEWAY_CALL_VERSION = "SECENTIC-GATEWAY-V1"
+GATEWAY_HEADER_KEY_ID = "X-Secentic-Gateway-Key-Id"
+GATEWAY_HEADER_SIGNATURE = "X-Secentic-Gateway-Signature"
 
 
 class AgentKey:
@@ -106,6 +119,15 @@ class ActionNotAllowed(Exception):
         self.decision = decision
 
 
+class ToolCallFailed(Exception):
+    """The gateway allowed the action and called the tool, but the tool answered with an error
+    status. `status` is the tool's HTTP status, `result` its answer, `decision` the gateway's."""
+
+    def __init__(self, status: int, result, decision: dict):
+        super().__init__(f"The tool answered HTTP {status}: {result}")
+        self.status, self.result, self.decision = status, result, decision
+
+
 def _detail(response: httpx.Response) -> str | None:
     try:
         return response.json().get("detail")
@@ -114,9 +136,27 @@ def _detail(response: httpx.Response) -> str | None:
 
 
 class SecenticClient:
-    def __init__(self, base_url: str, key: AgentKey, http: httpx.Client | None = None):
+    """`session_id`, if given, is sent with every gateway request, so the decision log groups this
+    run's actions together; `new_session()` starts another."""
+
+    def __init__(self, base_url: str, key: AgentKey, http: httpx.Client | None = None, session_id: str | None = None):
         self.key = key
         self.http = http or httpx.Client(base_url=base_url)
+        self.session_id = session_id
+
+    def new_session(self) -> str:
+        """Start a new session: later gateway requests carry this new random session ID."""
+        self.session_id = "s-" + secrets.token_hex(12)
+        return self.session_id
+
+    def _action(self, tool: str, action: str, resource: str, task: str | None, session_id: str | None) -> dict:
+        body = {"tool": tool, "action": action, "resource": resource}
+        session_id = session_id or self.session_id
+        if session_id:
+            body["session_id"] = session_id
+        if task:
+            body["task"] = task
+        return body
 
     def request(
         self,
@@ -163,21 +203,42 @@ class SecenticClient:
         response.raise_for_status()
         return response.json()
 
-    def authorize(self, tool: str, action: str, resource: str) -> dict:
+    def authorize(self, tool: str, action: str, resource: str, task: str | None = None,
+                  session_id: str | None = None) -> dict:
         """Ask the gateway (M5) whether this agent may use `tool` to perform `action` on `resource`.
+        `task` (what the agent is working on) and the session are recorded with the decision.
         Returns the recorded decision. Raises httpx.HTTPStatusError if the gateway cannot decide
         (503): treat that as a denial."""
-        response = self.request("POST", "/gateway/authorize", {"tool": tool, "action": action, "resource": resource})
+        response = self.request("POST", "/gateway/authorize", self._action(tool, action, resource, task, session_id))
         response.raise_for_status()
         return response.json()
 
-    def ensure_allowed(self, tool: str, action: str, resource: str) -> dict:
+    def ensure_allowed(self, tool: str, action: str, resource: str, task: str | None = None,
+                       session_id: str | None = None) -> dict:
         """Like authorize(), but raises ActionNotAllowed unless the decision is allow. Call it right
         before performing the action, and perform the action only if it returns."""
-        decision = self.authorize(tool, action, resource)
+        decision = self.authorize(tool, action, resource, task, session_id)
         if decision["decision"] != "allow":
             raise ActionNotAllowed(decision)
         return decision
+
+    def execute(self, tool: str, action: str, resource: str, arguments: dict | None = None, task: str | None = None,
+                session_id: str | None = None):
+        """Have the gateway carry out the action: it decides, and only if the action is allowed calls
+        the tool itself with `arguments`. Returns the tool's answer. Raises ActionNotAllowed unless
+        allowed (the tool was not called), ToolCallFailed if the tool answered with an error status
+        (4xx or 5xx), and httpx.HTTPStatusError if the gateway cannot decide (503) or the tool could
+        not be reached (502)."""
+        body = self._action(tool, action, resource, task, session_id) | {"arguments": arguments or {}}
+        response = self.request("POST", "/gateway/execute", body)
+        response.raise_for_status()
+        answer = response.json()
+        if answer["decision"]["decision"] != "allow":
+            raise ActionNotAllowed(answer["decision"])
+        status = answer["decision"]["tool_status"]
+        if status is not None and status >= 400:
+            raise ToolCallFailed(status, answer["result"], answer["decision"])
+        return answer["result"]
 
     def delegations(self) -> list[dict]:
         """The authority delegated to this agent that is in force now (M3)."""
@@ -204,3 +265,55 @@ class SecenticClient:
         self.key = new_key
         return new_key
 
+
+class InvalidGatewayCall(Exception):
+    """A request to a tool that is not a valid, fresh, unused call forwarded by the gateway."""
+
+
+class GatewayVerifier:
+    """For tools that only the gateway may call (`/gateway/execute`). `verify` accepts a request
+    only if the gateway signed it, for this tool, recently, and it was not accepted before; it
+    returns the call (decision ID, agent, action, resource, arguments, ...). Anything else raises
+    InvalidGatewayCall: answer it with 401 and do nothing.
+
+    `gateway_public_key` is the base64 key from `GET /gateway/key`, configured by the tool's
+    operator. Thread-safe; decision IDs are remembered until their call has expired."""
+
+    def __init__(self, gateway_public_key: str, tool: str, clock_skew: int = 30):
+        raw = base64.b64decode(gateway_public_key, validate=True)
+        self._key = Ed25519PublicKey.from_public_bytes(raw)
+        self.key_id = hashlib.sha256(raw).hexdigest()
+        self.tool = tool
+        self.clock_skew = clock_skew
+        self._seen: dict[str, float] = {}  # decision ID -> when it may be forgotten
+        self._lock = threading.Lock()
+
+    def verify(self, headers: Mapping[str, str], body: bytes, now: float | None = None) -> dict:
+        now = time.time() if now is None else now
+        lowered = {name.lower(): value for name, value in headers.items()}
+        key_id = lowered.get(GATEWAY_HEADER_KEY_ID.lower())
+        signature = lowered.get(GATEWAY_HEADER_SIGNATURE.lower())
+        if not key_id or not signature:
+            raise InvalidGatewayCall("Not a call forwarded by the gateway (no gateway signature)")
+        if key_id != self.key_id:
+            raise InvalidGatewayCall("Signed by a key other than the gateway's")
+        try:
+            self._key.verify(base64.b64decode(signature, validate=True), GATEWAY_CALL_VERSION.encode() + b"\n" + body)
+        except (InvalidSignature, ValueError):
+            raise InvalidGatewayCall("Invalid gateway signature") from None
+        call = json.loads(body)
+        if not isinstance(call, dict) or call.get("version") != GATEWAY_CALL_VERSION:
+            raise InvalidGatewayCall("Unsupported gateway call version")
+        if call.get("tool") != self.tool:
+            raise InvalidGatewayCall(f"The call is for tool '{call.get('tool')}', not '{self.tool}'")
+        issued_at, expires_at, decision_id = call.get("issued_at"), call.get("expires_at"), call.get("decision_id")
+        if not isinstance(issued_at, int) or not isinstance(expires_at, int) or not isinstance(decision_id, str):
+            raise InvalidGatewayCall("The call has no decision ID or validity window")
+        if issued_at > now + self.clock_skew or expires_at < now - self.clock_skew:
+            raise InvalidGatewayCall("The call has expired or is not valid yet")
+        with self._lock:
+            self._seen = {d: until for d, until in self._seen.items() if until >= now}
+            if decision_id in self._seen:
+                raise InvalidGatewayCall("The call was already used (replayed)")
+            self._seen[decision_id] = expires_at + self.clock_skew
+        return call
