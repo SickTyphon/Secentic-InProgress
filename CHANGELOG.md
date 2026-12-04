@@ -5,6 +5,17 @@ described in [docs/development.md](docs/development.md#changelog).
 
 ## Unreleased
 
+### Crescent Bank: Secentic configured for a fintech organisation
+
+- This copy of Secentic is set up for a fictional bank. The platform (M1–M6) is unchanged; the bank is
+  configuration applied through the existing admin API: 9 agents (support, complaints, fraud, AML, lending,
+  account opening, finance, a test agent and a shadow agent), 14 tools with their reviews, the delegations of
+  each department head, data-sensitivity labels and 20 policy rules reflecting common banking controls
+  (`bank/`). `python -m bank.simulate` plays 62 realistic scenarios (everyday work, actions that need a
+  person, prompt injections, insider and tool misuse, identity attacks) through the real gateway;
+  `tests/test_bank.py` checks every outcome, that every rule is exercised, and that every rule changes an
+  outcome. See [docs/fintech-deployment.md](docs/fintech-deployment.md).
+
 ### Action needed
 
 - `.env` must set `DATABASE_URL` (the server no longer falls back to a local SQLite file) and a

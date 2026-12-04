@@ -71,6 +71,10 @@ examples/
                       tool call goes through the gateway, facing a prompt injection
 evaluation/
   run_evaluation.py   security evaluation: labelled benign and attack scenarios, success metrics
+bank/                 Crescent Bank, a fictional bank this copy is configured for (configuration only)
+  organization.py     its agents, tools and delegations, applied through the admin API
+  policy.json         its 20 policy rules and data-sensitivity labels
+  simulate.py         62 realistic scenarios run through the real gateway
 tests/
   conftest.py         fixtures: isolated database, TestClient, admin header, make_agent
   test_agents.py      M1 behaviour
@@ -82,6 +86,7 @@ tests/
   test_context.py     context tracking: session and task, data sensitivity and rules on it
   test_admin_log.py   named admin tokens and the admin action log
   test_scenario.py    the end-to-end scenario: every injected action stopped, scripted and LLM-driven
+  test_bank.py        the Crescent Bank configuration: every scenario as expected, every rule exercised and needed
   test_policy.py      M6 behaviour: versions, rule validation, the evaluation itself
   test_input_safety.py hostile input: control characters, malformed IDs, oversized and nested bodies;
                       routing (405 and Allow, /agents without slash, HEAD /health)

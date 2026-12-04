@@ -1,5 +1,9 @@
 # Secentic — AI Agent Security Control Plane
 
+> **This copy is configured for Crescent Bank**, a fictional fintech organisation: its agents, tools,
+> delegations and 20 policy rules are in `bank/`, and `python -m bank.simulate` runs 62 realistic
+> scenarios through the gateway. See [docs/fintech-deployment.md](docs/fintech-deployment.md).
+
 AI agents now read data, call tools and take actions on their own, and their reasoning can be
 manipulated, for example by instructions hidden in a web page or email they read (indirect prompt
 injection). Secentic does not try to make an agent's reasoning safe. It **constrains what the
