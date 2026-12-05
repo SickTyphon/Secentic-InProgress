@@ -153,6 +153,7 @@ label.field .hint { font-weight: 400; color: var(--muted); }
 .chip-input input { border: none; padding: 4px; flex: 1; min-width: 140px; width: auto; }
 .chip-input input:focus { outline: none; }
 .chip-input:focus-within { outline: 2px solid var(--accent); outline-offset: 1px; }
+.chip-field { display: flex; flex-direction: column; gap: 6px; }
 .seg { display: inline-flex; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
 .seg button { border: none; border-radius: 0; border-right: 1px solid var(--border); font-weight: 500; }
 .seg button:last-child { border-right: none; }

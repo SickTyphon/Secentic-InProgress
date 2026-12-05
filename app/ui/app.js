@@ -128,21 +128,30 @@ function friendly(text, exact, attrs = {}) { return h("span", { title: exact, ..
 
 /** The gateway's reasons, in plain words. The exact reason stays available as a tooltip. */
 const REASONS = [
-  [/^Allowed by delegation \S+: task '(.*)', delegated by (.*), valid until \S+$/s, (m) => `Allowed by ${m[2]}, for “${m[1]}”`],
-  [/^Tool '[^']+' \((\w+)\) is assigned to the agent and provides '([^']+)' on '([^']+)'$/, (m) => `The agent was given this ${label(m[1]).toLowerCase()} tool, and it can do this`],
-  [/^Resource '[^']+' is classified (\w+) by policy version \d+$/, (m) => `The data is ${label(m[1]).toLowerCase()}`],
-  [/^Policy rule '[^']+' \((?:deny|require_approval)\): (.*)$/s, (m) => `Policy: ${m[1]}`],
-  [/^No rule in policy version \d+ applies$/, () => "No policy rule objects"],
-  [/^Tool '[^']+' is (unknown|suspicious): .*$/, (m) => `The tool is ${label(m[1]).toLowerCase()}: a person must approve its use`],
-  [/^Agent '[^']+' is not allowed to use tool '[^']+'$/, () => "This agent was not given this tool"],
+  [/^Allowed by delegation \S+: task '(.*)', delegated by (.*), valid until \S+$/s,
+    (m) => `${m[2]} gave the agent permission for this, for the task “${m[1]}”`],
+  [/^Tool '[^']+' \((\w+)\) is assigned to the agent and provides '([^']+)' on '([^']+)'$/,
+    (m) => `The agent has this tool (${label(m[1]).toLowerCase()}), and the tool can do this`],
+  [/^Resource '[^']+' is classified (\w+) by policy version \d+$/, (m) => `This data is labelled ${label(m[1]).toLowerCase()}`],
+  [/^Policy rule '[^']+' \(deny\): (.*)$/s, (m) => `A policy rule forbids it: ${m[1]}`],
+  [/^Policy rule '[^']+' \(require_approval\): (.*)$/s, (m) => `A policy rule needs a person to approve it: ${m[1]}`],
+  [/^No rule in policy version \d+ applies$/, () => "No policy rule stops it"],
+  [/^Tool '[^']+' is unknown: .*$/, () => "The tool has not been reviewed yet, so a person must approve each use"],
+  [/^Tool '[^']+' is suspicious: .*$/, () => "The tool is marked suspicious, so a person must approve each use"],
+  [/^Agent '[^']+' is not allowed to use tool '[^']+'$/, () => "The agent was never given this tool"],
   [/^Tool '[^']+' is blocked(?:: (.*))?$/s, (m) => `The tool is blocked${m[1] ? `: ${m[1]}` : ""}`],
-  [/^Tool '[^']+' does not provide the action '([^']+)'$/, (m) => `The tool cannot “${actionLabel(m[1])}”`],
-  [/^Tool '[^']+' does not work on '([^']+)'$/, (m) => `The tool does not work on ${resourceLabel(m[1])}`],
-  [/^'([^']+)' is delegated only on (.*), not on '[^']+'$/s, (m) => `“${actionLabel(m[1])}” was delegated only for ${m[2].split(", ").map(resourceLabel).join(", ")}`],
-  [/^No delegation in force grants the action '([^']+)'$/, (m) => `Nobody delegated “${actionLabel(m[1])}” to this agent`],
-  [/^The agent has no delegated authority in force$/, () => "Nobody has delegated anything to this agent right now"],
-  [/^Delegation \S+ covers this request but (.*)$/s, (m) => `The delegation that covered this ${m[1]}`],
-  [/^Agent is (\w+)$/, (m) => `The agent is ${label(m[1]).toLowerCase()}`],
+  [/^Tool '[^']+' does not provide the action '([^']+)'$/, (m) => `This tool cannot “${actionLabel(m[1]).toLowerCase()}” at all`],
+  [/^Tool '[^']+' does not work on '([^']+)'$/, (m) => `This tool does not work with ${resourceLabel(m[1])}`],
+  [/^'([^']+)' is delegated only on (.*), not on '[^']+'$/s,
+    (m) => `The agent may “${actionLabel(m[1]).toLowerCase()}” only ${m[2].split(", ").map(resourceLabel).join(", ")}, not this`],
+  [/^No delegation in force grants the action '([^']+)'$/, (m) => `Nobody gave the agent permission to “${actionLabel(m[1]).toLowerCase()}”`],
+  [/^The agent has no delegated authority in force$/, () => "Nobody has given this agent permission for anything right now"],
+  [/^Delegation \S+ covers this request but was revoked$/, () => "The permission that covered this was withdrawn"],
+  [/^Delegation \S+ covers this request but expired at (\S+)$/, (m) => `The permission that covered this expired on ${when(m[1])}`],
+  [/^Delegation \S+ covers this request but only starts at (\S+)$/, (m) => `The permission that covers this only starts on ${when(m[1])}`],
+  [/^Delegation \S+ covers this request but (.*)$/s, (m) => `The permission that covered this ${m[1]}`],
+  [/^Agent is (\w+)$/, (m) => `The agent is ${label(m[1]).toLowerCase()}, so it may not do anything`],
+  [/^Invalid request: (.*)$/s, (m) => `The request was malformed: ${m[1]}`],
 ];
 function plainReason(reason) {
   for (const [pattern, say] of REASONS) {
@@ -281,16 +290,36 @@ function select(options, value) {
   return h("select", {}, options.map(([v, label]) => h("option", { value: v, selected: v === value }, label)));
 }
 
-/** A list input: type a value and press Enter or comma. `.values()` returns the list. */
-function chipInput(initial = [], placeholder = "type and press Enter") {
+/** A list input: type a value and press Enter or comma. `.values()` returns the list.
+ * `.suggest([[value, shown], ...])` adds a dropdown of values to pick from (those not chosen yet);
+ * with `only`, the dropdown is the only way to add one (for fixed lists such as trust states). */
+function chipInput(initial = [], placeholder = "type and press Enter", { only = false } = {}) {
   const values = [...initial];
   const box = h("div", { class: "chip-input" });
   const text = h("input", { type: "text", placeholder });
+  const pick = h("select", { class: "chip-pick", "aria-label": "Add from the list" });
+  const wrap = h("div", { class: "chip-field" }, box, pick);
+  text.hidden = only;
+  pick.hidden = true;
+  let options = [];
+  const drawPick = () => {
+    clear(pick);
+    const left = options.filter(([v]) => !values.includes(v));
+    pick.hidden = !left.length;
+    if (!left.length) return;
+    pick.append(h("option", { value: "" }, only ? "Choose…" : "Or choose from what is already used…"),
+      ...left.map(([v, shown]) => h("option", { value: v, title: v }, shown && shown !== v ? `${shown}  (${v})` : v)));
+  };
+  pick.addEventListener("change", () => {
+    if (pick.value && !values.includes(pick.value)) values.push(pick.value);
+    draw();
+  });
   const draw = () => {
     clear(box);
     values.forEach((v, i) => box.append(h("span", { class: "chip" }, v,
       h("button", { type: "button", "aria-label": `Remove ${v}`, onclick: () => { values.splice(i, 1); draw(); text.focus(); } }, "×"))));
     box.append(text);
+    drawPick();
   };
   const commit = () => {
     for (const part of text.value.split(",")) {
@@ -308,8 +337,51 @@ function chipInput(initial = [], placeholder = "type and press Enter") {
   text.addEventListener("blur", () => { if (text.value.trim()) commit(); });
   text.addEventListener("input", () => { if (text.value.includes(",")) commit(); });  // pasted or typed lists
   draw();
-  box.values = () => { if (text.value.trim()) commit(); return [...values]; };
-  return box;
+  wrap.values = () => { if (text.value.trim()) commit(); return [...values]; };
+  wrap.suggest = (list) => { options = list; drawPick(); };
+  return wrap;
+}
+
+/** Names already in use, for the dropdowns of the tool and rule dialogs: so a tool, a delegation
+ * and a rule use the same action and data names (a misspelt name is accepted but never matches). */
+async function vocabulary() {
+  const [agents, tools, policy] = await Promise.all([loadAgents(), loadTools(), api("GET", "/policy").catch(() => null)]);
+  const delegations = (await Promise.all(agents.filter((a) => a.status !== "pending_review")
+    .map((a) => api("GET", `/agents/${a.id}/delegations`).catch(() => [])))).flat();
+  const rules = (policy && policy.rules) || [];
+  const inRules = (key) => rules.flatMap((r) => (r.when && r.when[key]) || []);
+  const sorted = (list) => unique(list).sort();
+  return {
+    agents: sorted(agents.map((a) => a.name)),
+    environments: sorted(agents.map((a) => a.environment)),
+    delegators: sorted([...delegations.map((d) => d.delegator), ...inRules("delegators")]),
+    tools: sorted(tools.map((t) => t.name)),
+    actions: sorted([...tools.flatMap((t) => t.capabilities), ...delegations.flatMap((d) => d.actions), ...inRules("actions")]),
+    resources: sorted([...tools.flatMap((t) => t.resources), ...delegations.flatMap((d) => d.resources),
+      ...((policy && policy.classifications) || []).flatMap((c) => c.resources), ...inRules("resources")]),
+  };
+}
+
+const TRUST_STATES = ["trusted", "unknown", "suspicious", "blocked"];
+
+// What a tool definition or a delegation accepts (policy rules accept more): exact action names, and
+// data that is exact or a prefix ending in /* or :*.
+const grantableActions = (actions) => actions.filter((a) => !a.includes("*")).map((a) => [a, actionLabel(a)]);
+const grantableResources = (resources) => resources
+  .filter((r) => !r.slice(0, -1).includes("*") && (!r.endsWith("*") || /[/:]\*$/.test(r))).map((r) => [r, resourceLabel(r)]);
+
+/** A one-line text box with a dropdown under it that fills it in: `.suggest([...values])`. */
+function textWithPicks(text, prompt) {
+  const pick = h("select", { "aria-label": prompt });
+  pick.hidden = true;
+  pick.addEventListener("change", () => { if (pick.value) text.value = pick.value; pick.value = ""; });
+  const wrap = h("div", { class: "chip-field" }, text, pick);
+  wrap.suggest = (values) => {
+    clear(pick);
+    pick.hidden = !values.length;
+    if (values.length) pick.append(h("option", { value: "" }, prompt), ...values.map((v) => h("option", { value: v }, v)));
+  };
+  return wrap;
 }
 
 function segmented(options, current, onchange) {
@@ -374,6 +446,7 @@ function showLogin(message) {
 const PAGES = [
   ["overview", "Overview", "What needs attention"],
   ["agents", "Agents", "Inventory, identity and delegated authority (M1, M2, M3)"],
+  ["people", "People", "Who gave agents permission, and how it was used (M3)"],
   ["tools", "Tools", "Tool and MCP server registry (M4)"],
   ["policy", "Policy", "Guardrails and data sensitivity (M6)"],
   ["gateway", "Gateway", "Decisions and the simulator (M5)"],
@@ -410,7 +483,7 @@ async function render() {
     if (!state.actor) state.actor = (await api("GET", "/admin/whoami")).actor;
     await Promise.all([loadAgents(), loadTools()]);
     const views = { overview: overviewPage, agents: rest[0] ? agentPage : agentsPage, tools: rest[0] ? toolPage : toolsPage,
-      policy: policyPage, gateway: gatewayPage, activity: activityPage };
+      people: peoplePage, policy: policyPage, gateway: gatewayPage, activity: activityPage };
     content = await (views[page] || overviewPage)(...rest);
   } catch (error) {
     if (error.status === 401) return;
@@ -488,6 +561,13 @@ async function overviewPage() {
       decisionsTable(decisions.slice(0, 8))));
 }
 
+/** What the decision meant for the agent, before the reason. */
+const OUTCOME = {
+  allow: "It may go ahead:",
+  require_approval: "It must not go ahead until a person approves:",
+  deny: "It was stopped:",
+};
+
 /** The one reason that explains a decision best, for the table; every reason is a click away. */
 function mainReason(d) {
   if (d.decision === "allow") return d.reasons.find((r) => r.startsWith("Allowed by delegation")) || d.reasons[d.reasons.length - 1];
@@ -517,13 +597,15 @@ function decisionsTable(decisions) {
     h("thead", {}, h("tr", {}, ["Result", "Agent", "Wanted to", "Why", "When"].map((t) => h("th", {}, t)))),
     h("tbody", {}, decisions.map((d) => {
       const reasons = reasonList(d.reasons, { class: "reasons", hidden: true });
-      const row = h("tr", { class: "clickable", title: "Click for every reason", onclick: () => { reasons.hidden = !reasons.hidden; } },
+      const more = h("div", { class: "small muted" }, `▸ Show all ${d.reasons.length} checks`);
+      const row = h("tr", { class: "clickable", title: "Click for every check the gateway made",
+        onclick: () => { reasons.hidden = !reasons.hidden; more.textContent = `${reasons.hidden ? "▸ Show" : "▾ Hide"} all ${d.reasons.length} checks`; } },
         h("td", {}, badge(d.decision)),
         h("td", {}, agentLink(d.agent_id)),
         h("td", {}, h("b", {}, friendly(actionLabel(d.action), d.action)), " ", friendly(resourceLabel(d.resource), d.resource),
-          h("div", { class: "small muted", title: d.tool }, `with ${toolLabel(d.tool)}`), decisionContext(d)),
-        h("td", {}, h("div", { class: "small" }, plainReason(mainReason(d))),
-          d.task ? h("div", { class: "small muted" }, `Agent's task: ${d.task}`) : null, reasons),
+          h("div", { class: "small muted", title: d.tool }, `using the tool “${toolLabel(d.tool)}”`), decisionContext(d)),
+        h("td", {}, h("div", { class: "small" }, h("b", {}, OUTCOME[d.decision] || ""), " ", plainReason(mainReason(d)), "."),
+          d.task ? h("div", { class: "small muted" }, `The agent said it was working on: “${d.task}”`) : null, more, reasons),
         h("td", { class: "small muted", title: when(d.decided_at) }, ago(d.decided_at)));
       return row;
     }))));
@@ -701,7 +783,8 @@ async function agentDelegations(agent) {
   delegations.length ? h("div", { class: "table-wrap" }, h("table", {},
     h("thead", {}, h("tr", {}, ["Task", "May", "On", "State", "When", ""].map((t) => h("th", {}, t)))),
     h("tbody", {}, delegations.map((d) => h("tr", {},
-      h("td", {}, h("b", {}, d.task), h("div", { class: "small muted" }, `allowed by ${d.delegator}`)),
+      h("td", {}, h("b", {}, d.task), h("div", { class: "small muted" }, "allowed by ",
+        h("a", { href: `#/people/${encodeURIComponent(d.delegator)}`, title: "Everything this person allowed" }, d.delegator))),
       h("td", {}, chips(d.actions, actionLabel)),
       h("td", {}, chips(d.resources, resourceLabel)),
       h("td", {}, badge(d.state), d.revocation_reason ? h("div", { class: "small muted" }, d.revocation_reason) : null),
@@ -713,9 +796,17 @@ async function agentDelegations(agent) {
 
 function delegationDialog(agent) {
   const delegator = input({ placeholder: "the person whose authority this is" });
+  const delegatorField = textWithPicks(delegator, "Or choose someone who already delegated…");
   const task = input({ placeholder: "Prepare the monthly sales report" });
   const actions = chipInput([], "read, crm:update …");
   const resources = chipInput([], "crm:accounts/*, crm:reports/2026-09 …");
+  // The people are earlier delegators and those named in policy rules, spelt exactly as stored, since a
+  // rule on a delegator (e.g. a trainee's authority needs approval) matches the name.
+  vocabulary().then((v) => {
+    delegatorField.suggest(v.delegators);
+    actions.suggest(grantableActions(v.actions));
+    resources.suggest(grantableResources(v.resources));
+  }, () => {});
   const durations = [["1h", "1 hour", 1 / 24], ["1d", "1 day", 1], ["7d", "7 days", 7], ["30d", "30 days", 30]];
   let days = 7;
   const durationBox = h("div");
@@ -726,7 +817,7 @@ function delegationDialog(agent) {
   dialog({
     title: `Allow ${agent.name} to do something`,
     subtitle: "Name exact actions. Data may end in /* to cover everything under it, e.g. crm:accounts/*; a bare * is refused.",
-    body: h("div", { class: "form" }, field("Allowed by", delegator, "the person whose authority this is"), field("Task", task, "what it is for"),
+    body: h("div", { class: "form" }, field("Allowed by", delegatorField, "the person whose authority this is; you are recorded separately"), field("Task", task, "what it is for"),
       field("Actions", actions, "exact names, e.g. read"), field("Data", resources, "e.g. crm:accounts/*"),
       field("For", durationBox, "starting now; at most 30 days")),
     submitLabel: "Allow",
@@ -813,6 +904,8 @@ function toolDialog(tool) {
   const version = input({ value: tool ? tool.version : "", placeholder: "1.0.0" });
   const capabilities = chipInput(tool ? tool.capabilities : [], "read, crm:update …");
   const resources = chipInput(tool ? tool.resources : [], "crm:* …");
+  vocabulary().then((v) => { capabilities.suggest(grantableActions(v.actions)); resources.suggest(grantableResources(v.resources)); },
+    () => {});
   const description = input({ value: tool && tool.description ? tool.description : "", placeholder: "optional" });
   dialog({
     title: editing ? `Edit ${toolLabel(tool.name)}` : "Add a tool or MCP server",
@@ -963,7 +1056,15 @@ function ruleDialog(index, rules, setRules) {
   const id = input({ value: rule.id, placeholder: "crm-updates-need-approval", class: "mono" });
   const description = input({ value: rule.description, placeholder: "Changes to customer records need a person" });
   const effect = select([["require_approval", "Ask a person first"], ["deny", "Deny"]], rule.effect);
-  const conditions = Object.fromEntries(CONDITIONS.map(([key, , hint]) => [key, chipInput((rule.when || {})[key] || [], hint)]));
+  const fixed = { tool_trust: TRUST_STATES, sensitivity: ["unclassified", ...SENSITIVITIES] };
+  const conditions = Object.fromEntries(CONDITIONS.map(([key, , hint]) =>
+    [key, chipInput((rule.when || {})[key] || [], hint, { only: key in fixed })]));
+  for (const [key, list] of Object.entries(fixed)) conditions[key].suggest(list.map((v) => [v, label(v)]));
+  vocabulary().then((v) => {
+    for (const [key, , , format] of CONDITIONS) {
+      if (!(key in fixed)) conditions[key].suggest(v[key].map((value) => [value, format ? format(value) : value]));
+    }
+  }, () => {});
   dialog({
     title: index === null ? "Add a rule" : "Edit rule",
     subtitle: "The rule applies when every condition you fill in matches. Leave a condition empty to match anything.",
@@ -1049,21 +1150,41 @@ const decisionFilter = { decision: "", agent: "", limit: 100 };
 const simulation = { agent: "", tool: "" };
 
 /** A dropdown of suggestions in groups, plus "Type another…". Options marked as a prefix (e.g.
- * crm:accounts/) open a text box with the start filled in. `.value()` is what to send. */
-function choice(placeholder) {
+ * crm:accounts/) open a second dropdown of the known values under it (`fill`'s `known`, shown with
+ * `labelOf`), whose "Type another…" opens a text box with the start filled in; with none known, the
+ * text box opens directly. `.value()` is what to send. */
+function choice(placeholder, labelOf = (v) => v) {
   const pick = h("select", {});
+  const under = h("select", {});
   const text = input({ placeholder, class: "mono" });
+  under.hidden = true;
   text.hidden = true;
-  const box = h("div", { class: "choice" }, pick, text);
-  const sync = (focus) => {
+  const box = h("div", { class: "choice" }, pick, under, text);
+  let known = [];
+  const syncText = (focus) => {
     const v = pick.value;
-    text.hidden = v.startsWith("value:");
+    text.hidden = v.startsWith("value:") || (v.startsWith("prefix:") && !under.hidden && under.value !== "other:");
     if (v.startsWith("prefix:")) text.value = v.slice(7);
     else if (v === "other:") text.value = "";
     if (focus && !text.hidden) text.focus();
   };
+  const sync = (focus) => {
+    const v = pick.value;
+    const prefix = v.startsWith("prefix:") ? v.slice(7) : null;
+    const items = prefix === null ? [] : known.filter((k) => k.startsWith(prefix) && k !== prefix);
+    clear(under);
+    if (items.length) {
+      under.append(h("optgroup", { label: "Seen before" }, items.map((k) => h("option", { value: k, title: k }, labelOf(k)))),
+        h("option", { value: "other:" }, "Type another…"));
+    }
+    under.hidden = !items.length;
+    syncText(focus);
+    if (focus && !under.hidden) under.focus();
+  };
   pick.addEventListener("change", () => sync(true));
-  box.fill = (groups, keep) => {
+  under.addEventListener("change", () => syncText(true));
+  box.fill = (groups, keep, knownValues = []) => {
+    known = unique(knownValues).sort();
     const previous = keep ? pick.value : null;
     clear(pick);
     for (const [title, options] of groups) {
@@ -1075,11 +1196,15 @@ function choice(placeholder) {
     if (previous && [...pick.options].some((o) => o.value === previous)) pick.value = previous;
     sync(false);
   };
-  box.value = () => (pick.value.startsWith("value:") ? pick.value.slice(6) : text.value.trim());
+  box.value = () => {
+    if (pick.value.startsWith("value:")) return pick.value.slice(6);
+    if (!under.hidden && under.value !== "other:") return under.value;
+    return text.value.trim();
+  };
   return box;
 }
 
-const unique = (values) => [...new Set(values)];
+function unique(values) { return [...new Set(values)]; }
 
 /** The simulator, with dropdowns built from what the agent was given, what was delegated to it and
  * what it tried before. With `agent`, it is fixed to that agent (the agent's "Try a request" tab). */
@@ -1102,7 +1227,11 @@ function simulator({ agent: fixed } = {}) {
     fixed ? fixed.id : (agents.some((a) => a.id === simulation.agent) ? simulation.agent : agents[0].id));
   const toolPick = h("select", {});
   const action = choice("e.g. read");
-  const resource = choice("e.g. crm:accounts/42");
+  const resource = choice("e.g. crm:accounts/42", resourceLabel);
+  // Data any agent was decided on: what the second Data dropdown offers under an area.
+  let everyTried = null;
+  const triedByAnyone = () => (everyTried ??= api("GET", "/gateway/decisions", { query: { limit: 500 } })
+    .then((decisions) => decisions.map((d) => d.resource), () => []));
   const at = h("input", { type: "datetime-local" });
   const result = h("div", {}, h("div", { class: "empty" }, "Pick a request and press Try it."));
 
@@ -1120,13 +1249,14 @@ function simulator({ agent: fixed } = {}) {
     const prefixes = (patterns) => patterns.filter((p) => p.endsWith("*") && p !== "*").map((p) => p.slice(0, -1));
     const tried = unique(info.decisions.filter((d) => !tool || d.tool === tool.name).map((d) => d.resource)).slice(0, 15);
     const delegated = unique(info.delegations.flatMap((d) => d.resources));
+    const known = [...await triedByAnyone(), ...exact(delegated), ...exact(tool ? tool.resources : [])];
     resource.fill([
       ["Tried before", tried.map((r) => [r, resourceLabel(r)])],
       ["Allowed to this agent", [...exact(delegated).map((r) => [r, resourceLabel(r)]),
-        ...prefixes(delegated).map((p) => [p, `${resourceLabel(p + "*")} (type the rest)`, true])]],
+        ...prefixes(delegated).map((p) => [p, `${resourceLabel(p + "*")} (choose or type the rest)`, true])]],
       ["This tool works on", prefixes(tool ? tool.resources : []).filter((p) => !prefixes(delegated).includes(p))
-        .map((p) => [p, `${resourceLabel(p + "*")} (type the rest)`, true])],
-    ]);
+        .map((p) => [p, `${resourceLabel(p + "*")} (choose or type the rest)`, true])],
+    ], false, known);
   };
   const fillTools = async () => {
     const info = await about(agentPick.value);
@@ -1205,24 +1335,71 @@ const ADMIN_ACTIONS = {
   "policy.restore": "Restored an old policy",
 };
 
-/** The details of an entry that matter to a reader, in one line. */
-function actionDetails(entry) {
+const joinWith = (values, format) => (values || []).map(format).join(", ");
+const grantText = (d) => `“${joinWith(d.actions, (a) => actionLabel(a).toLowerCase())}” on ${joinWith(d.resources, resourceLabel)}`;
+
+const STATUS_MEANS = {
+  active: "Switched it on: it can make requests again",
+  inactive: "Paused it: every request it makes is refused until it is switched back on",
+  disabled: "Disabled it: every request it makes is refused",
+};
+const TRUST_MEANS = {
+  trusted: "Marked it as trusted: agents that were given it can use it, subject to their delegations and the policy",
+  unknown: "Reset it to not reviewed: every use now needs a person's approval",
+  suspicious: "Marked it as suspicious: every use now needs a person's approval",
+  blocked: "Blocked it: every use is refused",
+};
+
+/** What an entry did, as a sentence a newcomer can follow. `entries` lets a withdrawal name what it withdrew. */
+function actionDetails(entry, entries = []) {
   const d = entry.details || {};
-  const parts = [];
-  if ("previous" in d) {
-    const key = Object.keys(d).find((k) => k !== "previous");
-    parts.push(`${label(d.previous ?? "—")} → ${label(d[key] ?? "—")}`);
+  const was = "previous" in d ? ` (it was ${label(d.previous ?? "—").toLowerCase()})` : "";
+  const why = d.reason ? ` Reason given: “${d.reason}”.` : "";
+  switch (entry.action) {
+    case "agent.onboard":
+      return `Added the agent “${d.name}” in ${d.environment}, owned by ${d.owner}. It is active straight away.`;
+    case "agent.approve":
+      return `Approved the agent and confirmed ${d.owner} as its owner${d.claimed_owner && d.claimed_owner !== d.owner
+        ? ` (it had claimed ${d.claimed_owner})` : ""}. It can now prove who it is and ask the gateway.`;
+    case "agent.reject":
+      return `Rejected the registration of “${d.name}” (${d.environment}) and deleted it. Its key can never be used again.`;
+    case "agent.owner":
+      return `Changed the owner from ${d.previous || "nobody"} to ${d.owner}.`;
+    case "agent.status":
+      return `${STATUS_MEANS[d.status] || label(d.status)}${was}.`;
+    case "key.bind":
+      return "Gave the agent a new key: it must sign every request with it.";
+    case "key.revoke":
+      return `Revoked one of the agent's keys: requests signed with it are refused from now on.${why}`;
+    case "delegation.create":
+      return `${d.delegator} allowed it to do ${grantText(d)}, for the task “${d.task}”, until ${when(d.expires_at)}.`;
+    case "delegation.revoke": {
+      const made = entries.find((e) => e.action === "delegation.create" && e.target_id === entry.target_id);
+      const grant = made ? ` what ${made.details.delegator} had allowed for “${made.details.task}”` : " a delegation";
+      return `Withdrew${grant}: the agent can no longer use that authority.${why}`;
+    }
+    case "tool.register":
+      return `Registered ${d.kind === "mcp_server" ? "the MCP server" : "the tool"} “${d.description || entry.target_id}”` +
+        `${d.provider ? ` from ${d.provider}` : ""}, which can do ${joinWith(d.capabilities, (a) => `“${actionLabel(a).toLowerCase()}”`)} ` +
+        `on ${joinWith(d.resources, resourceLabel)}. Not reviewed yet: every use needs a person's approval until someone trusts it.`;
+    case "tool.update":
+      return d.trust_reset ? "Changed what the tool is or does. It was trusted, so it must be reviewed again before agents can use it freely."
+        : "Changed the tool's details.";
+    case "tool.trust":
+      return `${TRUST_MEANS[d.trust_state] || label(d.trust_state)}${was}.${why}`;
+    case "tool.assign":
+      return `Gave the agent the tool “${toolLabel(d.tool)}”. It still needs a delegation before it may use it for anything.`;
+    case "tool.unassign":
+      return `Took the tool “${toolLabel(d.tool)}” away from the agent.`;
+    case "policy.update":
+      return `Saved policy version ${entry.target_id}: ${d.rules} rule${d.rules === 1 ? "" : "s"} and ${d.classifications} data ` +
+        `label${d.classifications === 1 ? "" : "s"}, in force from now.${d.comment ? ` Why: “${d.comment}”.` : ""}`;
+    case "policy.restore":
+      return `Put the rules of policy version ${d.restored} back in force, saved as version ${entry.target_id}.` +
+        `${d.comment ? ` Why: “${d.comment}”.` : ""}`;
+    default:
+      return Object.entries(d).map(([k, v]) => `${k}: ${typeof v === "object" ? JSON.stringify(v) : v}`).join(", ");
   }
-  if (entry.action === "tool.trust" && !("previous" in d)) parts.push(label(d.trust_state));
-  if (entry.action === "agent.approve") parts.push(`owner ${d.owner}`);
-  if (entry.action === "delegation.create") {
-    parts.push(`${d.actions.map(actionLabel).join(", ")} on ${d.resources.map(resourceLabel).join(", ")}`, `for “${d.task}”, from ${d.delegator}`);
-  }
-  if (d.tool) parts.push(toolLabel(d.tool));
-  if (d.trust_reset) parts.push("needs a new review");
-  if (d.comment) parts.push(`“${d.comment}”`);
-  if (d.reason) parts.push(`“${d.reason}”`);
-  return parts.join(" · ");
 }
 
 function targetLink(entry) {
@@ -1244,14 +1421,77 @@ async function activityPage() {
     card(h("div", { class: "card-head" }, h("h2", {}, `${entries.length === 500 ? "500+" : entries.length} change${entries.length === 1 ? "" : "s"}`),
       h("div", { class: "row" }, actorPick, h("button", { class: "small", onclick: () => render() }, "↻ Refresh"))),
     entries.length ? h("div", { class: "table-wrap" }, h("table", {},
-      h("thead", {}, h("tr", {}, ["Who", "Did", "To", "Details", "When"].map((t) => h("th", {}, t)))),
+      h("thead", {}, h("tr", {}, ["Who", "Did", "To", "What happened", "When"].map((t) => h("th", {}, t)))),
       h("tbody", {}, entries.map((e) => h("tr", {},
         h("td", {}, h("b", {}, e.actor)),
         h("td", { title: e.action }, ADMIN_ACTIONS[e.action] || e.action),
         h("td", {}, targetLink(e)),
-        h("td", { class: "small" }, actionDetails(e)),
+        h("td", { class: "small" }, actionDetails(e, entries)),
         h("td", { class: "small muted", title: when(e.at) }, ago(e.at)))))))
       : empty("No changes recorded yet.")));
+}
+
+// --- People ---------------------------------------------------------------------------------
+
+const peopleFilter = { show: "active" };
+
+/** #/people, or #/people/<name> for one person: everyone whose authority agents act on (the
+ * delegators of M3), what they allowed, to which agents, and how often agents relied on it. */
+async function peoplePage(person) {
+  const agents = state.agents.filter((a) => a.status !== "pending_review");
+  const [perAgent, decisions] = await Promise.all([
+    Promise.all(agents.map((a) => api("GET", `/agents/${a.id}/delegations`))),
+    api("GET", "/gateway/decisions", { query: { limit: 500 } }),
+  ]);
+  const uses = new Map();  // delegation id -> {total, allowed}
+  for (const d of decisions) {
+    if (!d.delegation_id) continue;
+    const u = uses.get(d.delegation_id) || { total: 0, allowed: 0 };
+    u.total += 1;
+    if (d.decision === "allow") u.allowed += 1;
+    uses.set(d.delegation_id, u);
+  }
+  const inForce = (d) => d.state === "active" || d.state === "scheduled";
+  const all = perAgent.flat().filter((d) => !person || d.delegator === person);
+  const shown = all.filter((d) => peopleFilter.show === "all" || inForce(d));
+  const byPerson = new Map();
+  for (const d of shown) byPerson.set(d.delegator, [...(byPerson.get(d.delegator) || []), d]);
+  const people = [...byPerson.keys()].sort((a, b) => a.localeCompare(b));
+
+  const usedText = (d) => {
+    const u = uses.get(d.id);
+    if (!u) return "Not used yet";
+    return `${u.total} request${u.total === 1 ? "" : "s"}, ${u.allowed} allowed`;
+  };
+  const personCard = (name) => {
+    const list = byPerson.get(name).sort((a, b) => (inForce(b) - inForce(a)) || b.created_at.localeCompare(a.created_at));
+    const active = list.filter(inForce);
+    const agentCount = new Set(active.map((d) => d.agent_id)).size;
+    return card(cardHead(name, active.length
+      ? `${active.length} permission${active.length === 1 ? "" : "s"} in force, given to ${agentCount} agent${agentCount === 1 ? "" : "s"}`
+      : "Nothing in force right now", person ? null : h("a", { href: `#/people/${encodeURIComponent(name)}`, class: "small" }, "Only this person →")),
+    h("div", { class: "table-wrap" }, h("table", {},
+      h("thead", {}, h("tr", {}, ["Agent", "For the task", "It may", "State", "Until", "Used by the agent"].map((t) => h("th", {}, t)))),
+      h("tbody", {}, list.map((d) => h("tr", {},
+        h("td", {}, agentLink(d.agent_id)),
+        h("td", {}, d.task),
+        h("td", { class: "small" }, chips(d.actions, actionLabel), h("span", { class: "muted" }, " on "), chips(d.resources, resourceLabel)),
+        h("td", {}, badge(d.state), d.revocation_reason ? h("div", { class: "small muted" }, `“${d.revocation_reason}”`) : null),
+        h("td", { class: "small", title: when(d.revoked_at || d.expires_at) }, d.revoked_at ? `withdrawn ${ago(d.revoked_at)}` : when(d.expires_at)),
+        h("td", { class: "small" }, usedText(d))))))));
+  };
+
+  return h("div", { class: "stack" },
+    pageHead(person ? `People › ${person}` : "People",
+      "Everyone who gave an agent permission to act on their behalf, what they allowed and how often it was used. " +
+      "The administrator who recorded a permission is in the Admin log.",
+      person ? h("a", { href: "#/people", class: "small" }, "← Everyone") : null),
+    h("div", { class: "row" }, segmented([["active", "In force"], ["all", "Including expired and withdrawn"]], peopleFilter.show,
+      (v) => { peopleFilter.show = v; render(); })),
+    people.length ? people.map(personCard)
+      : card(cardHead(person || "Nobody yet"), empty(all.length ? "Nothing in force: choose “Including expired and withdrawn”."
+        : "Nobody has given an agent permission yet. Do it from an agent's “What it may do” tab.")),
+    h("p", { class: "small muted" }, "“Used by the agent” counts the latest 500 gateway decisions."));
 }
 
 // --- Start ----------------------------------------------------------------------------------

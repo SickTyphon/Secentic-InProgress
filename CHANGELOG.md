@@ -5,6 +5,30 @@ described in [docs/development.md](docs/development.md#changelog).
 
 ## Unreleased
 
+### Web console
+
+- The simulator's **Data** field no longer leaves you at an empty text box when you pick a whole area
+  (for example "Everything in Market"): a second dropdown lists the items in that area that any agent
+  was decided on, or that the agent's delegations or the tool name. **Type another…** still opens the
+  text box for anything else.
+- The tool dialog's **Can do** and **Works on**, and every condition of a policy rule, now offer a
+  dropdown of the names already in use (agents, environments, people who delegated, tools, actions,
+  data) gathered from the tools, delegations and policy. Names must match exactly to have any effect,
+  and a misspelt one was accepted silently; typing a new name still works. A rule's **Tool review**
+  and **Data sensitivity** are chosen from their fixed lists only.
+- The delegation dialog (**Agents → What it may do → Allow**) does the same for **Actions** and
+  **Data**, and **Allowed by** offers the people who already delegated or are named in policy rules,
+  so a rule on a delegator is not missed through a different spelling. It is still the person whose
+  authority it is, not the signed-in administrator (who is recorded in the admin log); typing a new
+  name still works.
+- New **People** page: everyone who gave an agent permission, with what they allowed, to which agents,
+  until when, and how often the agents relied on it. A delegator's name on an agent's page links to it.
+- Plainer words for newcomers. The **Admin log** describes each change in a sentence with its effect
+  (column **What happened**, formerly **Details**); a withdrawn delegation names whose permission it was.
+  The decision log's **Why** starts with what the decision meant for the agent, and the gateway's
+  reasons are reworded (for example "Nobody gave the agent permission to …" and "A policy rule forbids
+  it: …"); the exact reason is still each line's tooltip.
+
 ### Crescent Bank: Secentic configured for a fintech organisation
 
 - This copy of Secentic is set up for a fictional bank. The platform (M1–M6) is unchanged; the bank is
